@@ -1,0 +1,10 @@
+[ 2772.482014] usb 2-1.4: New USB device found, idVendor=222a, idProduct=0001, bcdDevice= 0.02
+Manufacturer: Fresco Logic, Inc.
+Product: ILITEK-TP
+SerialNumber: 0
+usb 2-1.4: new device strings: Mfr=1, Product=2, SerialNumber=0
+hub 2-1:1.0: USB hub found
+hub 2-1:1.0: 4 ports detected
+[ 2783.665271] audit: type=1400 audit(1764999244.333:33): apparmor="DENIED" operation="capable" class="cap" profile="usermount3" pid=13778 comm="fusermount3" capability=7 capname="setuid" denied="setuid" name="/home/aaa/Grow_Plan/MSCS/1/"
+[ 2914.719719] workqueue: [mdpu_device_delay_enable_mxh_off] [dwagon] hogged CPU for >10000us 19 times, consider switching to WQ_UNBOUND
+overlayfs: /home/aaa/mtdcheck-26012025/1/ does not support file handles, falling back to xattr.

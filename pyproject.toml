@@ -1,0 +1,34 @@
+[build-system]
+requires = ["setuptools>=61"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "term-log-cn"
+version = "2.2.0"
+description = "Transparent terminal wrapper that translates command output line by line into Chinese without altering the original log"
+readme = "README.md"
+requires-python = ">=3.10"
+license = { text = "MIT" }
+authors = [{ name = "zs" }]
+keywords = ["terminal", "log", "translation", "dmesg", "chinese", "pty"]
+classifiers = [
+  "Development Status :: 4 - Beta",
+  "Environment :: Console",
+  "Intended Audience :: Developers",
+  "License :: OSI Approved :: MIT License",
+  "Operating System :: POSIX :: Linux",
+  "Programming Language :: Python :: 3",
+  "Topic :: Utilities",
+]
+
+[project.scripts]
+term-log-cn = "term_log_cn.cli:main"
+
+[project.optional-dependencies]
+test = []
+
+[tool.setuptools.packages.find]
+where = ["src"]
+
+[tool.setuptools.package-data]
+term_log_cn = ["py.typed"]

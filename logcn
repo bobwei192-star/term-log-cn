@@ -1,0 +1,3 @@
+#!/usr/bin/env bash
+exec /home/aaa/.workbuddy/binaries/python/versions/3.13.12/bin/python3 \
+  /home/aaa/WorkBuddy/2026-12-11-23-49-33/term_log_cn.py "$@"

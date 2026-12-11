@@ -1,0 +1,178 @@
+# term-log-cn
+
+Transparent, line-by-line Chinese translation for terminal output — **without changing a single byte of the original log**.
+
+Open a terminal, type `cat` / `grep` / `dmesg` / `journalctl` as usual, and every output line gets a Chinese gloss appended at the end of that same physical line. No copy-paste, no command prefix, no extra keystrokes.
+
+> 中文版说明见下方 [中文说明](#中文说明)。
+
+## The invariant
+
+This project has one non-negotiable rule:
+
+**The original log must display exactly as it does without the tool.** No truncation, no ellipsis, no reflow, no re-coloring, no extra lines.
+
+How that is guaranteed:
+
+- `OutputManager.write_raw()` is the **only** path that emits original text, byte for byte.
+- The Chinese gloss is drawn with `DECSC`/`DECRC` (`\x1b7` / `\x1b8`) into the empty cells **after** the original line, then the cursor and character attributes are restored. It never writes into the log stream.
+- Position comes from a **deterministic column grid**: the gloss starts at `last_used_column + 2` (one column of gap), and is truncated to the remaining columns. If the last physical line is full, the gloss is skipped entirely.
+- After a wrapped line, the cursor moves up **exactly one row** to reach the final physical line — never the full row count (that would land on line 1 and overlap the original).
+- ANSI colors in the original are preserved. There is no fake alpha channel; the gloss uses a light gray-white (`256-color 245`) to simulate a translucent overlay, which reads well on dark red / purple terminals.
+
+Non-TTY output (pipes, redirection) disables the overlay completely, so piped bytes are identical to the input.
+
+## Install
+
+Requires Python 3.10+, Linux/macOS with a POSIX shell.
+
+```bash
+python3 -m pip install -e .
+```
+
+Then either start the wrapper manually:
+
+```bash
+term-log-cn          # or: python3 term_log_cn.py
+```
+
+…or make it automatic for every new terminal:
+
+```bash
+./install.sh         # appends a guarded block to ~/.bashrc
+./install.sh --dry-run
+./install.sh --uninstall
+```
+
+After installing, just open a new terminal. The injection uses `exec` with a
+`TERMLOGCN=1` guard so the wrapped shell does not recurse. Temporary controls:
+
+```bash
+touch ~/.term_log_cn_off   # disable auto-injection (new terminals show plain output)
+rm   ~/.term_log_cn_off    # re-enable
+```
+
+## Usage
+
+Inside the wrapped shell, run commands normally:
+
+```bash
+dmesg | tail -50
+cat /var/log/kern.log
+journalctl -f
+grep -i usb /var/log/syslog
+```
+
+For piping/testing (no overlay, original bytes only):
+
+```bash
+cat sample_dmesg.log | python3 term_log_cn.py --stdin
+```
+
+## Translation sources
+
+1. **Local rules** — USB / HID / hub / audit / AppArmor / workqueue / overlayfs / git errors, instant and offline. Matched rules take priority.
+2. **Cloud fallback** — for unrecognized lines, an OpenAI-compatible Chat Completions endpoint (default: Volcengine Ark `doubao-seed-2-0-mini`) is called asynchronously; the result is drawn only if the target line is still visible. It never blocks output.
+3. **No API configured** — a local glossary does rough word-level translation; nothing leaves the machine.
+
+Configure the cloud backend:
+
+```bash
+export ARK_API_KEY='...'
+export ARK_BASE_URL='https://ark.cn-beijing.volces.com/api/v3'
+export ARK_MODEL='doubao-seed-2-0-mini'
+# or the explicit names: TERMLOGCN_API_KEY / TERMLOGCN_BASE_URL / TERMLOGCN_MODEL
+```
+
+Disable cloud: `python3 term_log_cn.py --no-cloud`.
+
+The translator is a pluggable `Translator` protocol (`translate_line(text) -> str`), so other backends can be injected without touching the output path.
+
+## Local testing with a mock LLM
+
+No API key or network needed. A built-in `MockTranslator` implements the same
+`Translator` protocol as the cloud client, so the exact same async fallback
+pipeline (thread pool → cache → overlay) is exercised; it just returns
+deterministic Chinese with a `【mock】` prefix so you can tell those lines came
+from the fallback rather than local rules.
+
+```bash
+# Wrap a shell with the mock backend, then type commands as usual:
+python3 term_log_cn.py --mock-llm
+#   > cat sample_dmesg.log        # known lines -> local rules (instant)
+#   > echo "connection failed"    # unknown line -> 【mock】连接 失败
+
+# Or enable it via env (works with the .bashrc auto-injection too):
+export TERMLOGCN_MOCK_LLM=1
+export TERMLOGCN_MOCK_DELAY=0.2   # optional: simulate network latency
+```
+
+End-to-end smoke test (auto-selects real PTY if `/dev/ptmx` exists, otherwise
+feeds a simulated stream through the real parser/renderer/fallback code):
+
+```bash
+python3 tools/local_smoke_test.py
+```
+
+It asserts: overlay sequences present, original lines byte-for-byte intact,
+`【mock】` fallback triggered, and no overlap.
+
+## Project layout
+
+```
+src/term_log_cn/
+  width.py       column grid, wrapping, truncation, overlay position (core invariant)
+  rules.py       local translation rules and glossary
+  output.py      write_raw (single original-output path) + overlay drawing
+  cloud.py       Translator protocol, Ark client, async cache/queue
+  mock.py        offline MockTranslator for local testing
+  parser.py      PTY stream parsing, prompt/alt-screen handling
+  shell.py       PTY wrapper and stdin mode
+  cli.py         argparse entry
+  translator.py  coordinator (local -> cloud/mock fallback)
+  __main__.py    python -m term_log_cn
+term_log_cn.py   compatibility shim for direct invocation
+tests/           unittest suite (32 tests)
+tools/local_smoke_test.py  end-to-end smoke test (real PTY or simulated stream)
+install.sh       .bashrc auto-injection / uninstall / dry-run
+右侧悬浮翻译_demo.html  browser animation of the visual behavior
+```
+
+Run tests:
+
+```bash
+PYTHONPATH=src python3 -m unittest discover -s tests -v
+python3 tools/local_smoke_test.py
+```
+
+## Relationship to similar projects
+
+Searched GitHub (2026-12) — no project matches this exact combination of **PTY wrapping + original bytes untouched + inline end-of-line overlay + zero-interaction activation**:
+
+- [`ohsawa0515/yaku`](https://github.com/ohsawa0515/yaku) — offline command-output translator, used as `cmd | yaku`; it rewrites/reformats output and prints translation below the original. Not a terminal wrapper.
+- [`boqijiang1/SnapTrans`](https://github.com/boqijiang1/SnapTrans) — Windows box-select + OCR + GLM in-place overlay; requires manual selection and works on screenshots, not the live output stream.
+- [`daviddwlee84/translate`](https://github.com/daviddwlee84/translate) — Go CLI/TUI translator with `--bilingual` pipe view; still a separate tool you invoke, and translation appears on the following line.
+
+This project's differentiator is that it operates at the PTY layer, so the user's normal workflow never changes and the original log is provably byte-identical.
+
+## Known limits
+
+- Literal translation only — no root-cause analysis or fix suggestions.
+- Full-screen programs (`top`, `htop`, `vim`) are passed through untouched (alt-screen detection).
+- Terminals have no true alpha; the gloss is a light-color approximation.
+- Cloud results for lines that have scrolled off-screen are dropped (log itself is unaffected).
+- Local rules cover common kernel/service logs; unknown lines depend on the cloud backend or glossary.
+
+## License
+
+MIT — see [LICENSE](LICENSE).
+
+---
+
+## 中文说明
+
+- **核心原则**：原始日志显示在使用工具前后必须一模一样。中文续在同一物理行末尾，放不下就截断，占满整行就不显示。
+- **打开终端即生效**：`./install.sh` 会在 `~/.bashrc` 追加带 `TERMLOGCN=1` 防递归守卫的注入块；想临时恢复纯净终端，`touch ~/.term_log_cn_off`，删掉该文件即恢复；`./install.sh --uninstall` 完全卸载。
+- **本地测试**：`python3 term_log_cn.py --mock-llm` 启动包装 shell，无需 API key；本地规则未命中的行会异步显示带 `【mock】` 前缀的译文。`python3 tools/local_smoke_test.py` 做端到端验证。
+- **验证**：32 项单测覆盖列网格不重叠、原文逐字不变、折行/截断、提示符跳过、规则翻译、mock 兜底；`--stdin` 管道输出与输入 `diff` 完全一致。
+- 动画 Demo：`右侧悬浮翻译_demo.html`，底部有实时列校验日志，可一键关闭叠加核对原文。

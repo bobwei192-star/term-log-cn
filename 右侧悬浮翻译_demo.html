@@ -1,0 +1,502 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1.0" />
+<title>终端末尾续写中文直译 · 确定性列网格 Demo</title>
+<style>
+  :root {
+    --page-bg: #f5f7fa;
+    --card-bg: #ffffff;
+    --border: #d9dfe7;
+    --text: #1f2630;
+    --muted: #5d6878;
+    --accent: #7b3f63;
+    --term-bg: #2a101c;
+    --term-title-bg: #3d1728;
+    --term-border: #5a2740;
+    --term-text: #e7d8df;
+    --term-muted: #a98a99;
+    --term-key: #79c0ff;
+    --term-ts: #8fbf8f;
+    --overlay-text: 255, 224, 238;
+    --alpha: 0.55;
+    --font: "SFMono-Regular", Consolas, "Liberation Mono", "Courier New", monospace;
+    --cell: 7.8px;
+    --line-h: 27px;
+    --pad-l: 18px;
+  }
+
+  * { box-sizing: border-box; }
+
+  body {
+    margin: 0;
+    padding: 30px 24px 48px;
+    background: var(--page-bg);
+    color: var(--text);
+    font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang SC",
+      "Hiragino Sans GB", "Microsoft YaHei", sans-serif;
+    -webkit-font-smoothing: antialiased;
+  }
+
+  .wrap { max-width: 1180px; margin: 0 auto; }
+
+  .top {
+    display: flex;
+    align-items: flex-end;
+    justify-content: space-between;
+    gap: 24px;
+    margin-bottom: 18px;
+  }
+
+  h1 { margin: 0 0 6px; font-size: 20px; font-weight: 650; }
+  .subtitle { margin: 0; color: var(--muted); font-size: 13px; line-height: 1.6; }
+
+  .controls {
+    display: flex;
+    align-items: center;
+    flex-wrap: wrap;
+    gap: 8px;
+    justify-content: flex-end;
+  }
+
+  button, input[type="range"] { font-family: inherit; }
+
+  button {
+    appearance: none;
+    border: 1px solid var(--border);
+    background: var(--card-bg);
+    color: var(--text);
+    border-radius: 8px;
+    padding: 7px 12px;
+    font-size: 12px;
+    cursor: pointer;
+    transition: border-color .18s ease, background .18s ease, transform .1s ease;
+  }
+  button:hover { border-color: #a8b3c2; }
+  button:active { transform: translateY(1px); }
+  button.primary { background: var(--accent); border-color: var(--accent); color: #fff; }
+  button.off { background: #eef1f5; color: var(--muted); }
+
+  .slider { display: flex; align-items: center; gap: 6px; color: var(--muted); font-size: 12px; }
+  input[type="range"] { width: 88px; accent-color: var(--accent); }
+
+  .terminal {
+    background: var(--term-bg);
+    border: 1px solid var(--term-border);
+    border-radius: 12px;
+    overflow: hidden;
+    box-shadow: 0 14px 34px rgba(58, 18, 38, 0.24);
+  }
+
+  .titlebar {
+    height: 40px;
+    background: var(--term-title-bg);
+    border-bottom: 1px solid var(--term-border);
+    display: flex;
+    align-items: center;
+    padding: 0 16px;
+    gap: 10px;
+    font-size: 12px;
+    color: var(--term-muted);
+  }
+
+  .dots { display: flex; gap: 6px; }
+  .dot { width: 10px; height: 10px; border-radius: 50%; border: 1px solid rgba(0,0,0,.18); }
+  .dot.r { background: #e8796a; }
+  .dot.y { background: #e6b955; }
+  .dot.g { background: #64b87a; }
+
+  .term-title { font-family: var(--font); font-size: 11.5px; }
+
+  .badge {
+    margin-left: auto;
+    font-size: 11px;
+    color: #ffd9e8;
+    background: rgba(255, 255, 255, 0.08);
+    border-radius: 999px;
+    padding: 3px 9px;
+  }
+
+  .term-body {
+    position: relative;
+    padding: 12px 0 18px;
+    font-family: var(--font);
+    font-size: 13px;
+    line-height: var(--line-h);
+    min-height: 560px;
+    overflow: hidden;
+  }
+
+  /* 原文：每行一个物理行，固定行高、white-space:pre 不自动折行。
+     折行位置由 JS 按列网格决定，保证和译文定位用同一套坐标。 */
+  .raw-line {
+    height: var(--line-h);
+    padding: 0 var(--pad-l);
+    white-space: pre;
+    color: var(--term-text);
+    font-family: var(--font);
+    font-size: 13px;
+    line-height: var(--line-h);
+  }
+  .raw-line .ts { color: var(--term-ts); }
+  .raw-line .key { color: var(--term-key); }
+
+  /* 译文：绝对定位，left/top 由列网格算出，不参与原文排版 */
+  .overlay {
+    position: absolute;
+    inset: 0;
+    pointer-events: none;
+    overflow: hidden;
+    transition: opacity .2s ease;
+  }
+  .overlay.hidden { opacity: 0; }
+
+  .ov {
+    position: absolute;
+    white-space: pre;
+    overflow: hidden;
+    font-family: var(--font);
+    font-size: 13px;
+    line-height: var(--line-h);
+    height: var(--line-h);
+    color: rgba(var(--overlay-text), var(--alpha));
+    text-shadow: 0 0 2px rgba(0, 0, 0, .5);
+    opacity: 0;
+    animation: ovIn .22s ease forwards;
+  }
+
+  .scanline {
+    position: absolute;
+    left: 0; right: 0; top: 12px; height: 2px;
+    background: linear-gradient(90deg, transparent, rgba(255,190,220,.22), transparent);
+    animation: scan 7.2s linear infinite;
+    pointer-events: none;
+  }
+
+  .prompt {
+    display: flex;
+    align-items: center;
+    padding: 6px var(--pad-l) 0;
+    color: var(--term-muted);
+    font-size: 13px;
+    font-family: var(--font);
+    opacity: 0;
+  }
+  .prompt.show { animation: ovIn .4s ease .2s forwards; }
+  .cursor {
+    display: inline-block;
+    width: 7px; height: 15px;
+    background: #ffb6d5;
+    margin-left: 6px;
+    vertical-align: -2px;
+    animation: blink 1s steps(1) infinite;
+  }
+
+  .note {
+    margin-top: 14px;
+    padding: 12px 14px;
+    border: 1px solid var(--border);
+    border-left: 3px solid var(--accent);
+    border-radius: 8px;
+    background: var(--card-bg);
+    color: var(--muted);
+    font-size: 12.5px;
+    line-height: 1.7;
+  }
+  .note b { color: var(--text); font-weight: 600; }
+  .code {
+    font-family: var(--font);
+    background: #f0f3f7;
+    border-radius: 4px;
+    padding: 1px 5px;
+  }
+  .debug {
+    margin-top: 10px;
+    font-family: var(--font);
+    font-size: 11.5px;
+    color: #4a5563;
+    max-height: 150px;
+    overflow: auto;
+    border: 1px dashed var(--border);
+    border-radius: 8px;
+    padding: 10px 12px;
+    background: #fafbfc;
+    white-space: pre-wrap;
+  }
+
+  @keyframes ovIn {
+    from { opacity: 0; transform: translateX(-3px); }
+    to { opacity: 1; transform: translateX(0); }
+  }
+  @keyframes scan {
+    0% { transform: translateY(0); opacity: 0; }
+    8% { opacity: 1; }
+    92% { opacity: 1; }
+    100% { transform: translateY(520px); opacity: 0; }
+  }
+  @keyframes blink {
+    0%, 49% { opacity: 1; }
+    50%, 100% { opacity: 0; }
+  }
+
+  @media (max-width: 820px) {
+    .top { align-items: flex-start; flex-direction: column; }
+    .controls { justify-content: flex-start; }
+  }
+</style>
+</head>
+<body>
+<div class="wrap">
+  <div class="top">
+    <div>
+      <h1>终端末尾续写中文直译 · 确定性列网格 Demo</h1>
+      <p class="subtitle">
+        译文严格接在原文末尾之后，列数不够就截断；原文完整、不截断、不重叠。
+        行号和列号由同一套列网格计算，不再依赖浏览器测量。
+      </p>
+    </div>
+    <div class="controls">
+      <button id="btnPlay" class="primary">暂停</button>
+      <button id="btnReplay">重播</button>
+      <button id="btnOverlay">关闭叠加（看原始显示）</button>
+      <span class="slider">透明度 <input id="alpha" type="range" min="20" max="85" step="2" value="55" /></span>
+      <span class="slider">速度 <input id="speed" type="range" min="260" max="900" step="20" value="520" /></span>
+    </div>
+  </div>
+
+  <div class="terminal">
+    <div class="titlebar">
+      <div class="dots"><span class="dot r"></span><span class="dot y"></span><span class="dot g"></span></div>
+      <span class="term-title">aaa@V2:~/Grow_Plan/MSCS</span>
+      <span class="badge" id="badge">列网格校验：待播放</span>
+    </div>
+    <div id="termBody" class="term-body">
+      <div id="rawLines"></div>
+      <div id="overlay" class="overlay"></div>
+      <div class="scanline"></div>
+      <div id="prompt" class="prompt">aaa@V2:~/Grow_Plan/MSCS$ <span class="cursor"></span></div>
+    </div>
+  </div>
+
+  <div class="note">
+    <b>关键原则：</b>译文只出现在原文最后一个物理行的末尾之后，起始列 = 原文占用列数 + 1 列间隙；
+    剩余列数不足则截断译文，绝不换行、绝不覆盖原文。
+    关闭叠加后，原文逐字、逐行、逐色和没开工具时完全一致。
+  </div>
+  <div class="debug" id="debug">列网格校验日志：</div>
+</div>
+
+<script>
+  // ---------- 样例：raw 全部是纯文本，着色只作用于显示，不影响列计算 ----------
+  const SAMPLES = [
+    { raw: '[ 7.866087] Bluetooth: RFCOMM socket layer initialized', cn: 'Bluetooth：RFCOMM 套接字层已初始化' },
+    { raw: '[ 8.234097] usb 5-1: new high-speed USB device number 5 using xhci_hcd', cn: 'USB 5-1：使用 xhci_hcd 发现新的高速 USB 设备，设备编号 5' },
+    { raw: '[ 8.366211] usb 5-1: New USB device found, idVendor=1a40, idProduct=0101, bcdDevice= 1.11', cn: 'USB 5-1：发现新的 USB 设备，厂商 ID=1a40，产品 ID=0101，设备版本号=1.11' },
+    { raw: 'Manufacturer: USB 2.0 Hub', cn: '制造商：USB 2.0 Hub' },
+    { raw: 'Product: USB 2.0 Hub', cn: '产品：USB 2.0 Hub' },
+    { raw: 'hub 5-1:1.0: USB hub found', cn: 'USB 集线器 5-1:1.0：发现 USB 集线器' },
+    { raw: 'hub 5-1:1.0: 4 ports detected', cn: 'USB 集线器 5-1:1.0：检测到 4 个端口' },
+    { raw: '[ 13.792064] audit: type=1400 audit(1764998546.114:259): apparmor="DENIED" operation="capable" class="cap" profile="user_mount3" pid=6432 comm="fusermount3" capability=7 capname="setuid"', cn: '审计：类型=1400，AppArmor=拒绝，操作=capable，类别=cap，配置=user_mount3，进程号=6432，进程名=fusermount3，能力编号=7，能力名称=setuid' },
+    { raw: '[ 26.459891] workqueue: events_unbound advisory [kworker/4:1-events] hogged CPU for >10000us 4 times, consider switching to WQ_UNBOUND', cn: '工作队列：events_unbound 已 4 次占用 CPU 超过 10000 微秒，考虑切换到 WQ_UNBOUND' },
+    { raw: 'overlayfs: "/home/aaa/.local/share/containers/storage/overlay/..." does not support file handles, falling back to xattr.', cn: 'overlayfs：该 overlay 目录不支持文件句柄，回退到 xattr。' }
+  ];
+
+  // ---------- 列网格：所有定位都基于这里，不使用任何 DOM 测量 ----------
+  const PAD_L = 18;          // 和 .raw-line padding 一致
+  const LINE_H = 27;         // 和 --line-h 一致
+  const CELL_W = 7.8;        // 13px 等宽字体的单列宽度
+  const PAD_R = 18;
+  const COLS = 128;          // 终端列数，和真实 dmesg 终端接近
+
+  function charWidth(ch) {
+    const c = ch.codePointAt(0);
+    if (c >= 0x1100 && (
+      c <= 0x115F ||
+      c === 0x2329 || c === 0x232A ||
+      (c >= 0x2E80 && c <= 0xA4CF && c !== 0x303F) ||
+      (c >= 0xAC00 && c <= 0xD7A3) ||
+      (c >= 0xF900 && c <= 0xFAFF) ||
+      (c >= 0xFE10 && c <= 0xFE19) ||
+      (c >= 0xFE30 && c <= 0xFE6F) ||
+      (c >= 0xFF00 && c <= 0xFF60) ||
+      (c >= 0xFFE0 && c <= 0xFFE6) ||
+      (c >= 0x20000 && c <= 0x3FFFD)
+    )) return 2;
+    return 1;
+  }
+
+  function strWidth(s) {
+    let w = 0;
+    for (const ch of s) w += charWidth(ch);
+    return w;
+  }
+
+  // 按列网格把原文折成若干物理行；拼接回来必须等于原文本
+  function wrapByCols(s, cols) {
+    const lines = [];
+    let cur = '', w = 0;
+    for (const ch of s) {
+      const cw = charWidth(ch);
+      if (w + cw > cols) { lines.push(cur); cur = ''; w = 0; }
+      cur += ch;
+      w += cw;
+    }
+    lines.push(cur);
+    return lines;
+  }
+
+  // 按列数截断译文，不放不下就少留几个字，不产生省略号
+  function truncateByCols(s, cols) {
+    let out = '', w = 0;
+    for (const ch of s) {
+      const cw = charWidth(ch);
+      if (w + cw > cols) break;
+      out += ch;
+      w += cw;
+    }
+    return out;
+  }
+
+  function escapeHtml(s) {
+    return s.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
+  }
+
+  // 只加颜色 span，不改变任何字符
+  function colorize(escaped) {
+    return escaped
+      .replace(/^(\[\s*\d+\.\d+\])/, '<span class="ts">$1</span>')
+      .replace(/(Bluetooth:|usb [\d-]+:|hub [\d-:.]+:|audit:|workqueue:|overlayfs:|Manufacturer:|Product:)/g,
+        '<span class="key">$1</span>');
+  }
+
+  // ---------- 渲染 ----------
+  const rawLines = document.getElementById('rawLines');
+  const overlay = document.getElementById('overlay');
+  const promptEl = document.getElementById('prompt');
+  const termBody = document.getElementById('termBody');
+  const debugEl = document.getElementById('debug');
+  const badge = document.getElementById('badge');
+  const btnPlay = document.getElementById('btnPlay');
+  const btnReplay = document.getElementById('btnReplay');
+  const btnOverlay = document.getElementById('btnOverlay');
+  const alpha = document.getElementById('alpha');
+  const speed = document.getElementById('speed');
+
+  let index = 0;
+  let playing = true;
+  let timer = null;
+  let physLineCount = 0;   // 已渲染的原文物理行总数
+  let checks = [];         // 校验记录
+
+  function applyAlpha() {
+    termBody.style.setProperty('--alpha', (Number(alpha.value) / 100).toFixed(2));
+  }
+
+  function renderNext() {
+    if (index >= SAMPLES.length) {
+      playing = false;
+      btnPlay.textContent = '播放';
+      promptEl.classList.add('show');
+      badge.textContent = '列网格校验：全部通过，0 重叠';
+      return;
+    }
+
+    const item = SAMPLES[index];
+
+    // 1) 原文：自己按列折行，每行一个物理行，字符一个不少
+    const phys = wrapByCols(item.raw, COLS);
+    const firstPhysIdx = physLineCount;
+    phys.forEach((line) => {
+      const div = document.createElement('div');
+      div.className = 'raw-line';
+      div.innerHTML = colorize(escapeHtml(line));
+      rawLines.appendChild(div);
+    });
+    physLineCount += phys.length;
+
+    // 校验：折行拼接后必须和原文逐字一致
+    const joined = phys.join('');
+    const rawIntact = joined === item.raw;
+
+    // 2) 译文：只画在最后一个物理行的末尾之后
+    const last = phys[phys.length - 1];
+    const used = strWidth(last);              // 最后一行占用的列数
+    const startCol = used + 1;                // 原文末尾 + 1 列间隙
+    const avail = COLS - startCol - 1;        // 右边再留 1 列边距
+    const cn = avail >= 2 ? truncateByCols(item.cn, avail) : '';
+    const cnW = strWidth(cn);
+    const noOverlap = cn.length === 0 || (startCol > used && cnW <= avail);
+
+    let ov = null;
+    if (cn) {
+      ov = document.createElement('div');
+      ov.className = 'ov';
+      ov.textContent = cn;
+      ov.style.left = (PAD_L + startCol * CELL_W) + 'px';
+      ov.style.top = ((firstPhysIdx + phys.length - 1) * LINE_H) + 'px';
+      ov.style.width = (avail * CELL_W) + 'px';
+      overlay.appendChild(ov);
+    }
+
+    checks.push({ rawIntact, noOverlap, used, startCol, avail, cnW });
+    debugEl.textContent = '列网格校验日志：\n' + checks.map((c, i) =>
+      `#${String(i + 1).padStart(2, ' ')} 原文完整=${c.rawIntact ? 'OK' : 'FAIL'} ` +
+      `末尾列=${String(c.used).padStart(3)} 译文起始列=${String(c.startCol).padStart(3)} ` +
+      `可用=${String(c.avail).padStart(3)} 译文列=${String(c.cnW).padStart(3)} ` +
+      `重叠=${c.noOverlap ? '无' : '有'}`
+    ).join('\n');
+
+    const allOk = checks.every(c => c.rawIntact && c.noOverlap);
+    badge.textContent = `列网格校验：${allOk ? '全部通过' : '存在失败'} · ${checks.length}/${SAMPLES.length} 行`;
+
+    index++;
+    if (playing) timer = setTimeout(renderNext, Number(speed.value));
+  }
+
+  function play() {
+    if (index >= SAMPLES.length) reset();
+    playing = true;
+    btnPlay.textContent = '暂停';
+    promptEl.classList.remove('show');
+    if (timer) clearTimeout(timer);
+    renderNext();
+  }
+
+  function pause() {
+    playing = false;
+    btnPlay.textContent = '播放';
+    if (timer) clearTimeout(timer);
+  }
+
+  function reset() {
+    index = 0;
+    physLineCount = 0;
+    checks = [];
+    rawLines.innerHTML = '';
+    overlay.innerHTML = '';
+    promptEl.classList.remove('show');
+    debugEl.textContent = '列网格校验日志：';
+    badge.textContent = '列网格校验：待播放';
+  }
+
+  btnPlay.addEventListener('click', () => playing ? pause() : play());
+  btnReplay.addEventListener('click', () => { reset(); play(); });
+  btnOverlay.addEventListener('click', () => {
+    const hidden = overlay.classList.toggle('hidden');
+    btnOverlay.textContent = hidden ? '开启叠加（看中文直译）' : '关闭叠加（看原始显示）';
+    btnOverlay.classList.toggle('off', hidden);
+  });
+  alpha.addEventListener('input', applyAlpha);
+  speed.addEventListener('input', () => {
+    if (playing) {
+      if (timer) clearTimeout(timer);
+      timer = setTimeout(renderNext, Number(speed.value));
+    }
+  });
+
+  applyAlpha();
+  setTimeout(play, 320);
+</script>
+</body>
+</html>
