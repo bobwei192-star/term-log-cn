@@ -44,8 +44,20 @@ term-log-cn          # or: python3 term_log_cn.py
 ./install.sh --uninstall
 ```
 
-After installing, just open a new terminal. The injection uses `exec` with a
-`TERMLOGCN=1` guard so the wrapped shell does not recurse. Temporary controls:
+> The installer writes to **the `~/.bashrc` of the machine where you run it**.
+> Run it on the same machine/WSL where you want translation, from the cloned
+> project directory. Installing here and testing in a different machine (or a
+> different container) will not work.
+
+After installing, just open a **new** terminal (or `source ~/.bashrc`). The
+injection uses `exec` with a `TERMLOGCN=1` guard so the wrapped shell does not
+recurse. To confirm it is active:
+
+```bash
+python3 tools/diagnose.py     # should report TERMLOGCN=1 and injection present
+```
+
+Temporary controls:
 
 ```bash
 touch ~/.term_log_cn_off   # disable auto-injection (new terminals show plain output)
@@ -173,6 +185,7 @@ MIT — see [LICENSE](LICENSE).
 
 - **核心原则**：原始日志显示在使用工具前后必须一模一样。中文续在同一物理行末尾，放不下就截断，占满整行就不显示。
 - **打开终端即生效**：`./install.sh` 会在 `~/.bashrc` 追加带 `TERMLOGCN=1` 防递归守卫的注入块；想临时恢复纯净终端，`touch ~/.term_log_cn_off`，删掉该文件即恢复；`./install.sh --uninstall` 完全卸载。
-- **本地测试**：`python3 term_log_cn.py --mock-llm` 启动包装 shell，无需 API key；本地规则未命中的行会异步显示带 `【mock】` 前缀的译文。`python3 tools/local_smoke_test.py` 做端到端验证。
+- **本地测试**：`python3 term_log_cn.py --mock-llm` 启动包装 shell，无需 API key；本地规则未命中的行会异步显示带 `【mock】` 前缀的译文。`python3 tools/local_smoke_test.py` 做端到端验证。`python3 tools/diagnose.py` 自检“为什么没翻译”。
+- **装错机器是最常见原因**：`./install.sh` 写进的是【运行它的那台机器】的 `~/.bashrc`。在 A 机器/容器安装、到 B 机器/WSL 测试不会生效。先 `python3 tools/diagnose.py` 看 `TERMLOGCN` 和注入块两项。
 - **验证**：32 项单测覆盖列网格不重叠、原文逐字不变、折行/截断、提示符跳过、规则翻译、mock 兜底；`--stdin` 管道输出与输入 `diff` 完全一致。
 - 动画 Demo：`右侧悬浮翻译_demo.html`，底部有实时列校验日志，可一键关闭叠加核对原文。
