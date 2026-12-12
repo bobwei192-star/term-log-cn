@@ -12,6 +12,7 @@ from __future__ import annotations
 import re
 from typing import Optional
 
+from . import corpus
 from .cloud import Translator
 from .rules import generic_translate, local_translate, should_skip
 
@@ -70,11 +71,18 @@ class LogTranslator:
     def has_fallback(self) -> bool:
         return self.translator is not None
 
+    def _zero_latency(self, text: str) -> str:
+        """零延迟层：经典固定行语料（整行精确命中）→ 正则规则。"""
+        hit = corpus.corpus_translate(text)
+        if hit:
+            return hit
+        return local_translate(text)
+
     def instant_gloss(self, text: str) -> str:
-        """零延迟译文：本地规则命中即时返回；无兜底时用粗词典；否则空串。"""
+        """零延迟译文：语料/本地规则命中即时返回；无兜底时用粗词典；否则空串。"""
         if should_skip(text):
             return ""
-        local = local_translate(text)
+        local = self._zero_latency(text)
         if local:
             return local
         if self.translator is None:
@@ -87,7 +95,7 @@ class LogTranslator:
         """阻塞译文：允许耗时，仅在后台线程调用。返回空串表示放弃。"""
         if should_skip(text):
             return ""
-        local = local_translate(text)
+        local = self._zero_latency(text)
         if local:
             return local
         if self.translator is None:

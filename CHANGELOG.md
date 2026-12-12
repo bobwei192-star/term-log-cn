@@ -2,6 +2,30 @@
 
 All notable changes to this project are documented here.
 
+## [2.6.0] - 2026-12-12
+
+### Added
+- **Classic fixed-log corpus** (`corpus.py`): exact full-line translations for
+  invariant kernel log lines (fbcon/rfkill/random/Bluetooth stack/NET
+  protocol families/BIOS RAM map/usbcore/Python Traceback...), matched
+  before regex rules and LLM — zero latency, zero ambiguity, zero GPU cost.
+  Focus domains per user: Linux kernel logs > AMD ROCm/GPU logs >
+  inference-framework logs. User-extensible via `~/.termlogcn_corpus.json`
+  (user entries override builtins; broken files are ignored safely).
+- **LangGraph-style model factory** (`factory.py`):
+  `init_translator("provider:model")` with a provider registry (strata/gufo/
+  ark/openai presets) and clear precedence — explicit kwargs > spec model >
+  env > provider preset > `~/.termlogcn.json` > defaults. One entry point for
+  local (Gufo/Strata) and cloud (Ark/OpenAI-compatible) models. No provider
+  given → legacy env/file behavior preserved.
+- **Corpus mining tool** (`tools/corpus_mine.py`): extracts verbatim-repeated
+  lines from capture files as classic-line candidates; outputs an editable
+  JSON skeleton for `~/.termlogcn_corpus.json`.
+
+### Changed
+- `LogTranslator` consults the corpus first (`instant_gloss`/`blocking_translate`).
+- `cli.build_translator` routes through `init_translator` (mock still wins).
+
 ## [2.5.6] - 2026-12-12
 
 ### Fixed

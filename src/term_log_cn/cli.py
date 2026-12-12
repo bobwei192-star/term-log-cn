@@ -6,13 +6,13 @@ import argparse
 import os
 import sys
 
-from .cloud import ChatCompletionsTranslator, Translator, load_cloud_config
+from .cloud import Translator
 from .debug import log as dlog
 from .output import OutputManager
 from .shell import run_stdin_mode, run_wrapped_shell
 from .translator import LogTranslator
 
-__version__ = "2.5.6"
+__version__ = "2.6.0"
 
 
 def build_parser() -> argparse.ArgumentParser:
@@ -49,8 +49,8 @@ def build_parser() -> argparse.ArgumentParser:
 
 
 def build_translator(args) -> LogTranslator:
-    """组装兜底翻译器：mock 优先，其次云端，都没有则为 None（纯本地、零阻塞）。"""
-    config = load_cloud_config(args.no_cloud)
+    """组装兜底翻译器：mock 优先；其次按 TERMLOGCN_SPEC 走模型工厂；
+    再退回 env/文件配置；都没有则为 None（纯本地、零阻塞）。"""
     mock_mode = args.mock_llm or os.environ.get("TERMLOGCN_MOCK_LLM", "") in {
         "1", "true", "yes", "on",
     }
@@ -59,8 +59,10 @@ def build_translator(args) -> LogTranslator:
         from .mock import MockTranslator, mock_delay_from_env
 
         fallback = MockTranslator(mock_delay_from_env())
-    elif config.enabled:
-        fallback = ChatCompletionsTranslator(config)
+    elif not args.no_cloud:
+        from .factory import init_translator
+
+        fallback = init_translator(no_cloud=False)
     return LogTranslator(fallback)
 
 
