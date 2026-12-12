@@ -7,8 +7,10 @@
 """
 
 import io
+import os
 import re
 import sys
+import tempfile
 import time
 import unittest
 from pathlib import Path
@@ -16,6 +18,7 @@ from pathlib import Path
 SRC = Path(__file__).resolve().parents[1] / "src"
 sys.path.insert(0, str(SRC))
 
+from term_log_cn.mock import MockTranslator  # noqa: E402
 from term_log_cn.output import OutputManager  # noqa: E402
 from term_log_cn.parser import PROMPT_MARKER, OutputParser  # noqa: E402
 from term_log_cn.translator import LogTranslator  # noqa: E402
@@ -208,25 +211,31 @@ class AsyncGlossTests(unittest.TestCase):
         self.assertIn("【译】", term.line_with(PLAIN_TEXT))
 
     def test_gate_skips_when_chain_broken(self):
-        """记录链被行中裸 \\r 破坏时，安全门必须拒绝补写、绝不污染。"""
+        """行中裸 \\r（进度条）行自己没有译文资格，但不断链（v2.7.0）。
+
+        v2.7.0 修正：\\r 不改行号，只让本行"列"不可推算——该行无译文
+        资格（gloss_ok=False），但更旧的行号完好，仍应正常补写。
+        注意：行尾 \\r\\n 是 PTY ONLCR 的正常产物，不算任何异常（回归
+        防线：曾因把 \\r\\n 误判为断链导致真实终端异步译文永远补不上）。
+        """
         self.parser.feed(PROMPT_MARKER + b"cat log\n")
         self.parser.feed(PLAIN_LINE)
         # 进度条式输出：一行里嵌着裸 \r（随换行一起发出）。
-        # 行中 \r 会让布局不可推算，必须断链。
-        # 注意：行尾 \r\n 是 PTY ONLCR 的正常产物，不算断链（回归防线：
-        # 曾因把 \r\n 误判为断链导致真实终端异步译文永远补不上）。
         self.parser.feed(b"progress 50%\r25%\r\n")
         self.assertTrue(self.wait_pending())
         self.parser.tick()
         time.sleep(0.05)
         self.parser.tick()
-        self.assertNotIn(b"\x1b[A", self.buf.getvalue())
         term = self._render()
-        self.assertIsNone(term.line_with("【译】"))
-        # 普通行（链尾是 \r 行）也因断链拿不到译文
+        # 进度条行：列位不可推算 → 绝不写译文（写错位置会污染重绘）
+        progress_plain = term.line_with("25%")
+        self.assertIsNotNone(progress_plain)
+        self.assertNotIn("【译】", progress_plain)
+        # 普通行：行号不受进度条影响，正常拿到译文（新契约）
         recs = self._line_records()
-        self.assertTrue(recs[-1].breaks_chain)
-        self.assertFalse(recs[-2].glossed)
+        self.assertFalse(recs[-1].gloss_ok, "进度条行不应有译文资格")
+        self.assertFalse(recs[-1].breaks_chain, "\\r 不改行号，不应断链")
+        self.assertTrue(recs[-2].glossed, "进度条之前的普通行应能补写译文")
 
     def test_crlf_lines_still_get_async_gloss(self):
         """PTY 正常行尾 \\r\\n 不能断链：异步译文必须能补上（真实终端回归）。"""
@@ -692,6 +701,96 @@ class OffscreenCleanupTests(unittest.TestCase):
         self.assertEqual(buf.getvalue(), before, "离屏译文不应产生任何终端输出")
 
 
+class HintTests(unittest.TestCase):
+    """自进化知识库（v2.7.0）：行尾有余量时给出深入理解提示。
+
+    知识条目 = {"gloss": 技术译文, "hint": 一句教学提示}；
+    显示契约：提示必须与译文同行淡色追加（分隔符 ｜），放不下自动截断/
+    丢弃，绝不换行、绝不覆盖原文（铁律一）。
+    """
+
+    def setUp(self):
+        # 固定终端宽度 80 列：提示布局测试不依赖环境变量 COLUMNS。
+        import term_log_cn.output as _out_mod
+
+        self._orig_ts = _out_mod.terminal_size
+        _out_mod.terminal_size = lambda: (80, 24)
+        self.addCleanup(setattr, _out_mod, "terminal_size", self._orig_ts)
+
+    def test_write_line_appends_hint_when_space(self):
+        buf = io.BytesIO()
+        out = OutputManager(buf, overlay_enabled=True)
+        out.write_line(b"[  1.0] short line\n", "短译文", "这是教学提示")
+        raw = buf.getvalue()
+        self.assertIn("短译文".encode(), raw)
+        self.assertIn("这是教学提示".encode(), raw)
+        self.assertIn("｜".encode(), raw)
+        # 全部在同一行（无新增换行）
+        self.assertEqual(raw.count(b"\n"), 1)
+
+    def test_hint_dropped_when_no_space(self):
+        buf = io.BytesIO()
+        out = OutputManager(buf, overlay_enabled=True)
+        # 130 字符行（cols=80）：末物理行剩余 28 列，放不下"译文+提示"
+        # 共 36 列 → 提示必须【整体丢弃】，只显示译文；绝不截断半个提示。
+        long_line = ("x" * 130 + "\n").encode()
+        out.write_line(long_line, "技术译文", "很长很长的教学提示放不下")
+        raw = buf.getvalue()
+        self.assertIn("技术译文".encode(), raw)
+        self.assertNotIn("放不下".encode(), raw)
+        self.assertEqual(raw.count(b"\n"), 1)
+
+    def test_async_gloss_carries_hint(self):
+        buf = io.BytesIO()
+        out = OutputManager(buf, overlay_enabled=True)
+        out.write_line(b"[  1.0] zzzor blim 2-1: wibble 4 flurb detected\n", "")
+        rec = [r for r in out._records if r.kind == "line"][0]
+        out.queue_gloss(rec, "异步译文", "异步教学提示")
+        raw = buf.getvalue()
+        self.assertIn("异步译文".encode(), raw)
+        self.assertIn("异步教学提示".encode(), raw)
+
+
+class KnowledgeInstantTests(unittest.TestCase):
+    """知识库命中的行必须零延迟上（技术译文+提示），绝不触发 LLM。"""
+
+    def test_instant_entry_from_knowledge(self):
+        from term_log_cn.knowledge import KnowledgeStore
+        from term_log_cn.translator import LogTranslator
+
+        with tempfile.TemporaryDirectory() as tmp:
+            store = KnowledgeStore(os.path.join(tmp, "k.json"))
+            store.put(
+                "[  3.0] wifi driver calibration finished zzzq",
+                "wifi 驱动校准完成",
+                "校准通常发生在链路建立后，失败会导致吞吐下降",
+            )
+
+            class Boom:
+                def translate_line(self, text):  # pragma: no cover
+                    raise AssertionError("知识命中不应触发 LLM")
+
+            tr = LogTranslator(Boom(), knowledge=store)
+            gloss, hint = tr.instant_entry(
+                "[  3.0] wifi driver calibration finished zzzq"
+            )
+            self.assertEqual(gloss, "wifi 驱动校准完成")
+            self.assertEqual(hint, "校准通常发生在链路建立后，失败会导致吞吐下降")
+
+    def test_corpus_beats_knowledge(self):
+        """人工核对的内置语料优先于自动学习结果。"""
+        from term_log_cn.translator import LogTranslator
+
+        class Boom:
+            def translate_line(self, text):  # pragma: no cover
+                raise AssertionError("语料命中不应触发 LLM")
+
+        tr = LogTranslator(Boom())
+        gloss, hint = tr.instant_entry("fbcon: Deferring console take-over")
+        self.assertEqual(gloss, "fbcon：推迟控制台接管")
+        self.assertEqual(hint, "")
+
+
 class EvictedRecordTests(unittest.TestCase):
     """记录链驱逐后的孤儿译文：必须干净放弃，绝不回写、不无声堆积。"""
 
@@ -707,6 +806,156 @@ class EvictedRecordTests(unittest.TestCase):
         out.queue_gloss(rec, "中文译文")
         self.assertEqual(buf.getvalue(), before, "孤儿记录的译文被写到了终端")
         self.assertGreaterEqual(getattr(out, "dropped_orphans", 1), 1, "孤儿丢弃未被计数")
+
+
+class SelfEvolutionWiringTests(unittest.TestCase):
+    """自进化机制接线（v2.7.0）：journal 记录 + 知识命中提示 + 闲时触发。
+
+    契约：
+      1) 知识库命中的行零延迟上（技术译文+提示），绝不触发 LLM；
+      2) 经 LLM 翻译的行记入 journal（学习原料），命中语料/知识的不记；
+      3) 终端静默且译文队列为空时，tick 把闲时标志发给 EnrichWorker。
+    """
+
+    def test_knowledge_hit_shows_gloss_and_hint_without_llm(self):
+        from term_log_cn.knowledge import KnowledgeStore
+
+        with tempfile.TemporaryDirectory() as tmp:
+            store = KnowledgeStore(os.path.join(tmp, "k.json"))
+            store.put(
+                "[  3.0] wifi driver calibration finished zzzq",
+                "wifi 驱动校准完成",
+                "校准失败会导致吞吐下降",
+            )
+
+            class Boom:
+                def translate_line(self, text):  # pragma: no cover
+                    raise AssertionError("知识命中不应触发 LLM")
+
+            from term_log_cn.parser import OutputParser
+            from term_log_cn.translator import LogTranslator
+
+            buf = io.BytesIO()
+            out = OutputManager(buf, overlay_enabled=True)
+            parser = OutputParser(
+                out, LogTranslator(Boom(), knowledge=store)
+            )
+            parser.feed(b"[  3.0] wifi driver calibration finished zzzq\n")
+            raw = buf.getvalue()
+            self.assertIn("wifi 驱动校准完成".encode(), raw)
+            self.assertIn("校准失败会导致吞吐下降".encode(), raw)
+            parser.close()
+
+    def test_llm_gloss_journaled_for_learning(self):
+        from term_log_cn import knowledge as kn
+        from term_log_cn.parser import OutputParser
+        from term_log_cn.translator import LogTranslator
+
+        with tempfile.TemporaryDirectory() as tmp:
+            jpath = os.path.join(tmp, "j.jsonl")
+            orig_default = kn.JOURNAL_DEFAULT
+            kn.JOURNAL_DEFAULT = jpath
+            try:
+                class FakeLLM:
+                    def translate_line(self, text):
+                        return "假 LLM 译文"
+
+                buf = io.BytesIO()
+                parser = OutputParser(
+                    OutputManager(buf, overlay_enabled=True),
+                    LogTranslator(FakeLLM()),
+                )
+                parser.feed(b"[  1.0] wibble 4 flurb detected unique-line-42\n")
+                parser.close()
+                deadline = time.time() + 3
+                entries = []
+                while time.time() < deadline:
+                    entries = [line for line, _g in kn.load_journal(jpath)]
+                    if entries:
+                        break
+                    time.sleep(0.05)
+                self.assertEqual(
+                    len(entries), 1, "LLM 译过的行没有记入 journal"
+                )
+                self.assertIn("wibble 4 flurb", entries[0])
+            finally:
+                kn.JOURNAL_DEFAULT = orig_default
+
+    def test_idle_tick_signals_enrich_worker(self):
+        from term_log_cn import knowledge as kn
+        from term_log_cn.parser import OutputParser
+        from term_log_cn.translator import LogTranslator
+
+        class FakeWorker:
+            def __init__(self):
+                self.states = []
+
+            def set_idle(self, idle):
+                self.states.append(idle)
+
+        orig_idle = kn.ENRICH_IDLE_SECONDS
+        kn.ENRICH_IDLE_SECONDS = 0.05
+        try:
+            parser = OutputParser(
+                OutputManager(io.BytesIO(), overlay_enabled=True),
+                LogTranslator(None),
+                enrich_worker=FakeWorker(),
+            )
+            parser.feed(b"[  1.0] some line for idle test\n")
+            time.sleep(0.15)
+            parser.tick()
+            self.assertIn(True, parser._enrich.states, "闲时标志未送达")
+            parser.close()
+        finally:
+            kn.ENRICH_IDLE_SECONDS = orig_idle
+
+
+class BracketedPastePrefixTests(unittest.TestCase):
+    """bash 在每条命令输出前发 \\x1b[?2004l\\r（v2.7.0 回归）。
+
+    该前缀若被粘进第一行输出的 raw，行中裸 \\r 会判断链、锚点作废，
+    第一行输出的译文永远补不上（真实双层 PTY 实测【mock】count=0）。
+    契约：前缀原样写出（原文逐字），但不得污染日志行记录。
+    """
+
+    def _run(self):
+        buf = io.BytesIO()
+        out = OutputManager(buf, overlay_enabled=True)
+        parser = OutputParser(out, LogTranslator(MockTranslator(delay=0.0)))
+        stream = bytes(
+            PROMPT_MARKER
+            + b'aaa@V2:~$ \r\necho hi\r\n'
+            + b'\x1b[?2004l\rkernel network connection refused to start service\r\n'
+            + b'\x1b[?2004h' + PROMPT_MARKER + b"aaa@V2:~$ \r\nexit\r\n"
+        )
+        parser.feed(stream)
+        return parser, out, buf
+
+    def test_first_output_line_translated_and_flushed(self):
+        parser, out, buf = self._run()
+        deadline = time.time() + 2
+        while time.time() < deadline and parser.stats["gloss"] < 1:
+            parser.tick()
+            time.sleep(0.05)
+        parser.close()
+        # 第一行输出（kernel...）必须被翻译并成功补写（不是 exit 回显行）
+        glossed_lines = [
+            r for r in out._records
+            if r.kind == "line" and r.glossed and r.plain.startswith("kernel")
+        ]
+        self.assertTrue(glossed_lines, "第一行输出的译文未补写（前缀断链）")
+        self.assertIn("【mock】".encode(), buf.getvalue())
+
+    def test_prefix_record_does_not_break_chain(self):
+        parser, out, _buf = self._run()
+        parser.close()
+        kernel = [
+            r for r in out._records
+            if r.kind == "line" and r.plain.startswith("kernel")
+        ]
+        self.assertTrue(kernel, "kernel 行未生成记录")
+        self.assertFalse(kernel[0].breaks_chain, "前缀粘进行记录导致断链")
+        self.assertIsNotNone(kernel[0].anchor_row, "kernel 行锚点丢失")
 
 
 if __name__ == "__main__":

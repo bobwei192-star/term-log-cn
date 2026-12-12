@@ -39,6 +39,7 @@ from .width import (
 
 OVERLAY_SGR = b"\x1b[38;5;245m"  # 淡灰白，适合暗红/深色终端，模拟半透明
 RESET_SGR = b"\x1b[0m"            # 恢复默认字符属性
+HINT_SEP = " ｜ "                  # 译文与教学提示的分隔符（知识库条目用）
 
 # 兼容旧名称：draw_overlay/DECSC/DECRC 已不再用于光标回跳，仅保留符号。
 DECSC = b""  # 已废弃：不再保存光标
@@ -74,6 +75,7 @@ class _Record:
     anchor_row: int | None = None  # 本记录最后一物理行的绝对行号（0 起）
     gloss_ok: bool = True     # 行内 SGR 已闭合，可以安全写译文
     pending_gloss: str | None = None   # 等待补写的异步译文
+    pending_hint: str | None = None    # 等待补写的教学提示（知识库条目）
     glossed: bool = False     # 译文已写出（含内联同步译文）
     abandoned: bool = False   # 永远补不上（已滚出屏幕）——放弃，停止重试
 
@@ -109,30 +111,42 @@ class OutputManager:
                     pass
 
     @staticmethod
-    def _looks_unsafe(data: bytes) -> bool:
-        """raw 直通块里出现无法推算布局的序列（行中裸回车、移动/清除类 CSI）。
+    def _row_unsafe(data: bytes) -> bool:
+        """真正破坏【绝对行号】推算的序列（断链）：光标移动/清除类 CSI。
 
-        注意：行尾 \\r\\n 是 PTY ONLCR 的正常产物（bash 回显就是这么出来的），
-        布局上等价于 \\n，不能判为不安全——否则命令回显永远断链，
-        dmesg 结束后所有 LLM 译文都补不上（2026-12-12 用户实测）。
+        v2.7.0 修正：裸 \\r 不改行号，不再断链——它只让"列"不可推算
+        （见 _col_unsafe）。旧版把两者混为一谈，导致命令回显重绘
+        （\\r\\x1b[A\\x1b[C…）与提示符记录之间的所有译文永远补不上。
         """
         import re
 
         normalized = data.replace(b"\r\n", b"\n")
-        if b"\r" in normalized:
-            return True
-        # 允许 SGR 颜色（m 结尾）与我们的 OSC 标记之外的一切 CSI。
+        # 私有模式开/关（?2004h/l 等）后紧跟的 \r 是 bash 的重绘协议
+        # 动作：此时光标必在列 0，回车是空操作。
+        normalized = re.sub(rb"((?:\x1b\[\?[0-9;]+[hl])+)\r", rb"\1", normalized)
         cleaned = normalized.replace(b"\x1b]1337;TERMLOGCN-PROMPT\x07", b"")
         cleaned = cleaned.replace(b"\x1b]1337;TERMLOGCN-CONT\x07", b"")
         # 私有模式开/关（bracketed paste ?2004h/l 等）只切换终端模式，
         # 不移动光标、不改布局 → 安全（bash 5.2 每次显示提示符都发）。
         cleaned = re.sub(rb"\x1b\[\?[0-9;]+[hl]", b"", cleaned)
-        if re.search(rb"\x1b\[(\??)[0-?]*[ -/]*[@-~]", cleaned):
-            # SGR（m 结尾）不改布局，允许；其余一律视为不安全。
-            for m in re.finditer(rb"\x1b\[([0-?]*[ -/]*)([@-~])", cleaned):
-                if m.group(2) != b"m":
-                    return True
+        # SGR（m 结尾）不改布局，允许；其余 CSI 一律视为移动/清除类。
+        for m in re.finditer(rb"\x1b\[([0-?]*[ -/]*)([@-~])", cleaned):
+            if m.group(2) != b"m":
+                return True
         return False
+
+    @staticmethod
+    def _col_unsafe(data: bytes) -> bool:
+        """【列】不可推算（本行没有译文资格），但不影响行号与链条。
+
+        典型：行中裸 \\r（进度条重绘）——最终列位未知，译文追加位置
+        无法保证；但行号不受影响，链条上更旧的行仍然可补写。
+        """
+        import re
+
+        normalized = data.replace(b"\r\n", b"\n")
+        normalized = re.sub(rb"((?:\x1b\[\?[0-9;]+[hl])+)\r", rb"\1", normalized)
+        return b"\r" in normalized
 
     @staticmethod
     def _sgr_closed(body: bytes) -> bool:
@@ -166,7 +180,7 @@ class OutputManager:
         return closed
 
     def _record_for_raw(self, data: bytes) -> _Record:
-        unsafe = self._looks_unsafe(data)
+        unsafe = self._row_unsafe(data)
         try:
             cols, _ = terminal_size()
         except Exception:
@@ -259,12 +273,16 @@ class OutputManager:
         cols, _ = terminal_size()
         return compute_overlay_position(text, self.cursor_row, cols)
 
-    def write_line(self, raw: bytes, translation: str = "") -> _Record | None:
+    def write_line(
+        self, raw: bytes, translation: str = "", hint: str = ""
+    ) -> _Record | None:
         """原文逐字不变地写出；若有【即时】译文且行尾有空间，同行末尾淡色追加。
 
         关键：原文与译文在同一次 write 中输出。
         - 原文部分（含其 ANSI 颜色序列）原样保留，位置和颜色都不变。
         - 译文只占用原文最后一个物理行末尾的空白列；空间不足则完全不写译文。
+        - hint（教学提示）跟在译文之后（分隔符 ｜），同样受剩余列约束，
+          放不下自动截断/丢弃，绝不换行。
         - 返回本次写入的记录（供异步译文安全门使用）；无记录场景返回 None。
         """
         if not raw:
@@ -292,18 +310,21 @@ class OutputManager:
 
         # 颜色安全：行内 SGR 未闭合（跨行延续色）的行绝不写译文，
         # 否则译文的 reset 会截断延续状态，之后所有行丢色。
-        gloss_ok = self._sgr_closed(body)
+        # 列安全：行中裸 \r（进度条）列位不可推算，本行无译文资格。
+        gloss_ok = self._sgr_closed(body) and not self._col_unsafe(body)
         if not gloss_ok:
             translation = ""
 
         overlay = b""
         if translation and width > 0:
-            overlay = self._overlay_bytes(width, translation, cols)
+            overlay = self._overlay_bytes(width, translation, cols, hint)
 
         with self.lock:
             rows_adv, anchor = self._advance_rows(visible, cols, bool(eol))
-            # 行中裸 \r（进度条）让列位不可推算：断链、锚点作废。
-            breaks = b"\r" in body
+            # 断链只看真正的行号破坏者（光标移动/清除类 CSI，v2.7.0）；
+            # 行尾 \r\n 是 PTY ONLCR 正常产物，行中裸 \r 只影响本行列位
+            # （gloss_ok 已处理），都不再断链。
+            breaks = self._row_unsafe(body)
             rec = _Record(
                 kind="line",
                 seq_pre=self._seq,
@@ -331,7 +352,9 @@ class OutputManager:
     # 异步译文安全门补写
     # ------------------------------------------------------------------
     @staticmethod
-    def _overlay_bytes(width: int, translation: str, cols: int) -> bytes:
+    def _overlay_bytes(
+        width: int, translation: str, cols: int, hint: str = ""
+    ) -> bytes:
         if width <= 0 or cols <= 0:
             return b""
         last_used = width % cols
@@ -341,7 +364,17 @@ class OutputManager:
         available = cols - start_col       # 右侧留 1 列边距
         if available < 2:
             return b""
-        rendered = truncate_for_terminal(translation, available)
+        # 教学提示（知识库条目）：跟在译文后（分隔符 ｜）。整段放不下
+        # 时提示【整体丢弃】只显示译文——截断的教学提示是半个句子，
+        # 只会让读者困惑；译文本身仍按剩余列截断。
+        from .width import display_width
+
+        text = translation
+        if hint:
+            combined = translation + HINT_SEP + hint
+            if display_width(combined) <= available:
+                text = combined
+        rendered = truncate_for_terminal(text, available)
         if not rendered:
             return b""
         return b" " + OVERLAY_SGR + rendered.encode("utf-8") + RESET_SGR
@@ -355,7 +388,7 @@ class OutputManager:
         with self.lock:
             return any(r is record for r in self._records)
 
-    def queue_gloss(self, record: _Record, gloss: str) -> None:
+    def queue_gloss(self, record: _Record, gloss: str, hint: str = "") -> None:
         """异步译文就绪：登记后立即尝试一次安全门补写。"""
         if not gloss or record is None:
             return
@@ -367,6 +400,7 @@ class OutputManager:
                 return
             if record.gloss_ok and record.pending_gloss is None and not record.glossed:
                 record.pending_gloss = gloss
+                record.pending_hint = hint or None
                 dlog("GLOSS_READY", plain=record.plain[:60], gloss=gloss[:40])
             self.flush_pending()
 
@@ -476,7 +510,9 @@ class OutputManager:
                 elif delta < 0:
                     out += CUD(-delta)
                 width = display_width(rec.plain.rsplit("\n", 1)[-1])
-                overlay = self._overlay_bytes(width, rec.pending_gloss, cols)
+                overlay = self._overlay_bytes(
+                    width, rec.pending_gloss, cols, rec.pending_hint or ""
+                )
                 if overlay:
                     out += CHA(width % cols + 2)
                     out += overlay

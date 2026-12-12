@@ -2,6 +2,47 @@
 
 All notable changes to this project are documented here.
 
+## [2.7.0] - 2026-12-13
+
+### Added — self-evolution mechanism (user-defined idle-time learning)
+- **Journal**: every LLM-translated log line recorded to
+  `~/.termlogcn_journal.jsonl` (2 MB cap, oldest half trimmed).
+- **Idle-time enrich worker** (`knowledge.py`): when the terminal is silent
+  (parser `tick()` idle detection: no input > 4 s AND gloss queue empty),
+  journal lines are re-translated with a "technical translation + teaching
+  hint" prompt and stored into the knowledge base
+  `~/.termlogcn_knowledge.json`. Variable-heavy lines (≥3 variable tokens)
+  are skipped; failures never retry.
+- **Knowledge hit display**: stored lines next time appear instantly
+  (zero latency, zero GPU) with the technical gloss; when line tail has
+  room, a hint is appended after the gloss (`｜` separator, dim SGR).
+  Hint is dropped **whole** when it does not fit — never truncated
+  mid-sentence.
+- **Display contract**: hint on same line, never a new line, never
+  covering the original text (iron rule 1).
+- `TERMLOGCN_NO_LEARN=1` disables learning; knowledge lookup itself is
+  always on (in-memory dict, zero cost).
+
+### Fixed — post-command glosses never appeared (real PTY, v2.7.0)
+- **bash prefix poisoning**: bash sends `\x1b[?2004l\r` before every
+  command output; it got glued into the first output line's raw bytes →
+  bare `\r` mid-line → chain broken, anchor lost → first output line's
+  gloss never flushed. Parser now writes the prefix verbatim but keeps
+  the log line as its own record.
+- **Two-level layout safety**: bare `\r` does not change rows — it only
+  makes the COLUMN unknowable. Now `_row_unsafe()` (cursor-moving/clear
+  CSIs) breaks the chain; `_col_unsafe()` (bare `\r`) only disqualifies
+  that line's own gloss. Chain survives progress bars and prompt/echo
+  redraws, so glosses finishing after a command ends (the common slow-LLM
+  case) finally reach the screen.
+- Smoke test upgraded to real dual-PTY semantics: cursor-up must be
+  DECTCEM-gated (v2.5.6 contract); readline-native redraws exempt.
+
+### Tests
+- 112 unit tests + 8/8 regression + smoke (real dual-PTY) green;
+  new tests red-first: HintTests, KnowledgeInstantTests,
+  SelfEvolutionWiringTests, BracketedPastePrefixTests, test_knowledge.py.
+
 ## [2.6.0] - 2026-12-12
 
 ### Added

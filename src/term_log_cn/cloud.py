@@ -139,14 +139,18 @@ class ChatCompletionsTranslator:
         self.config = config
 
     def translate_line(self, text: str) -> str:
+        return self.complete(text)
+
+    def complete(self, text: str, system: Optional[str] = None) -> str:
+        """通用补全：默认用直译系统提示词；自进化深加工可传入自定义 system。"""
         url = self.config.base_url
         if not url.endswith("/chat/completions"):
             url = url + "/chat/completions"
         body = {
             "model": self.config.model,
             "messages": [
-                {"role": "system", "content": SYSTEM_PROMPT},
-                {"role": "user", "content": text[:1000]},
+                {"role": "system", "content": system or SYSTEM_PROMPT},
+                {"role": "user", "content": text[:1500]},
             ],
             "temperature": 0,
             "max_tokens": self.config.max_tokens,

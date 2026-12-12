@@ -14,6 +14,7 @@ from typing import Optional
 
 from . import corpus
 from .cloud import Translator
+from .knowledge import KnowledgeStore
 from .rules import generic_translate, local_translate, should_skip
 
 # “翻译：/翻译结果：/译文：/Translation:” 类前缀（用户实测 gloss=翻译：amdgpu…）。
@@ -64,27 +65,39 @@ def sanitize_gloss(text: str) -> str:
 
 
 class LogTranslator:
-    def __init__(self, translator: Optional[Translator]):
+    def __init__(
+        self,
+        translator: Optional[Translator],
+        knowledge: Optional[KnowledgeStore] = None,
+    ):
         self.translator = translator
+        self.knowledge = knowledge
 
     @property
     def has_fallback(self) -> bool:
         return self.translator is not None
 
-    def _zero_latency(self, text: str) -> str:
-        """零延迟层：经典固定行语料（整行精确命中）→ 正则规则。"""
+    def instant_entry(self, text: str) -> tuple[str, str]:
+        """零延迟层完整结果：(译文, 教学提示)。
+
+        优先级：内置经典语料 > 自进化知识库（技术译文+提示） > 正则规则。
+        """
+        if should_skip(text):
+            return "", ""
         hit = corpus.corpus_translate(text)
         if hit:
-            return hit
-        return local_translate(text)
+            return hit, ""
+        if self.knowledge is not None:
+            entry = self.knowledge.get(text)
+            if entry:
+                return entry["gloss"], entry["hint"]
+        return local_translate(text), ""
 
     def instant_gloss(self, text: str) -> str:
-        """零延迟译文：语料/本地规则命中即时返回；无兜底时用粗词典；否则空串。"""
-        if should_skip(text):
-            return ""
-        local = self._zero_latency(text)
-        if local:
-            return local
+        """零延迟译文：语料/知识库/本地规则命中即时返回；否则空串。"""
+        gloss, _hint = self.instant_entry(text)
+        if gloss:
+            return gloss
         if self.translator is None:
             # 没有配置 LLM 兜底时，退回粗词典（旧行为，零 I/O）。
             return generic_translate(text)
@@ -95,9 +108,9 @@ class LogTranslator:
         """阻塞译文：允许耗时，仅在后台线程调用。返回空串表示放弃。"""
         if should_skip(text):
             return ""
-        local = self._zero_latency(text)
-        if local:
-            return local
+        gloss, _hint = self.instant_entry(text)
+        if gloss:
+            return gloss
         if self.translator is None:
             return ""
         try:

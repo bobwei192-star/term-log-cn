@@ -12,7 +12,7 @@ from .output import OutputManager
 from .shell import run_stdin_mode, run_wrapped_shell
 from .translator import LogTranslator
 
-__version__ = "2.6.0"
+__version__ = "2.7.0"
 
 
 def build_parser() -> argparse.ArgumentParser:
@@ -63,7 +63,41 @@ def build_translator(args) -> LogTranslator:
         from .factory import init_translator
 
         fallback = init_translator(no_cloud=False)
-    return LogTranslator(fallback)
+    from .knowledge import KnowledgeStore
+
+    # 知识库查询是内存字典，零成本：始终挂上（自进化 v2.7.0）。
+    return LogTranslator(fallback, knowledge=KnowledgeStore())
+
+
+def build_learner(translator: LogTranslator):
+    """闲时深加工线程（自进化 v2.7.0）：把 journal 沉淀进知识库。
+
+    需要可用的 LLM 兜底；TERMLOGCN_NO_LEARN=1 显式关闭。学习只发生在
+    终端静默期（parser.tick 判定），绝不阻塞原文（铁律一/二）。
+    """
+    if os.environ.get("TERMLOGCN_NO_LEARN", "").lower() in {"1", "true", "yes", "on"}:
+        return None
+    fallback = translator.translator
+    if fallback is None:
+        return None
+    from .knowledge import ENRICH_SYSTEM_PROMPT, EnrichWorker
+
+    complete = getattr(fallback, "complete", None)
+
+    def llm_call(user_text: str) -> str:
+        if callable(complete):
+            try:
+                return complete(user_text, ENRICH_SYSTEM_PROMPT) or ""
+            except Exception:
+                return ""
+        try:  # mock 等只有 translate_line 的兜底
+            return fallback.translate_line(user_text) or ""
+        except Exception:
+            return ""
+
+    worker = EnrichWorker(store=translator.knowledge, llm_call=llm_call)
+    worker.start()
+    return worker
 
 
 OFF_FILE = os.path.expanduser("~/.term_log_cn_off")
@@ -108,6 +142,7 @@ def main(argv: list[str] | None = None) -> int:
         overlay = os.isatty(sys.stdin.fileno()) or os.isatty(sys.stdout.fileno())
     out = OutputManager(sys.stdout.buffer, overlay_enabled=overlay)
     translator = build_translator(args)
+    learner = build_learner(translator) if not args.stdin else None
     if args.stdin:
         return run_stdin_mode(translator, out)
 
@@ -124,4 +159,4 @@ def main(argv: list[str] | None = None) -> int:
                 sys.stderr.flush()
             except Exception:
                 pass
-    return run_wrapped_shell(args.shell, translator, out)
+    return run_wrapped_shell(args.shell, translator, out, enrich_worker=learner)

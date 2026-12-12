@@ -179,11 +179,23 @@ def run_simulated_stream(timeout: float = 5.0) -> bytes:
 
 def verify(data: bytes, mode: str) -> None:
     print(f"[模式] {mode}")
-    print("[1/4] 淡色行内译文存在，且无任何光标回跳...")
+    print("[1/4] 淡色行内译文存在，光标移动全部处于门控窗口内...")
     assert b"\x1b[38;5;245m" in data, "缺少淡色行内译文 SGR"
     assert b"\x1b7" not in data, "出现 DECSC，违反零光标保存"
     assert b"\x1b8" not in data, "出现 DECRC，违反零光标恢复"
-    assert not re.search(rb"\x1b\[[0-9]*A", data), "出现光标上移，可能污染命令行"
+    # v2.5.4 起安全门补写需要 CUU 上移：合法，但每次 CUU 必须被
+    # DECTCEM 隐藏（\x1b[?25l）包裹、写完恢复（\x1b[?25h）——原子
+    # 门控回写，否则真实终端光标会肉眼可见地乱跳/闪烁（v2.5.6 教训）。
+    # 例外：紧跟 \r 的 CUU 是 bash readline 的原生行重绘（内层 PTY
+    # 透传），不属于本工具的输出。
+    show = b"\x1b[?25h"
+    for m in re.finditer(rb"\x1b\[[0-9]*A", data):
+        if data[max(0, m.start() - 1):m.start()] == b"\r":
+            continue  # readline 原生重绘
+        window_start = data.rfind(show, 0, m.start()) + len(show)
+        assert b"\x1b[?25l" in data[window_start:m.start()], (
+            "出现未门控的光标上移（无 DECTCEM 隐藏包裹），会闪烁/污染命令行"
+        )
     print("      OK")
 
     plain = strip_ansi_bytes(data)
@@ -208,7 +220,8 @@ def verify(data: bytes, mode: str) -> None:
 
     print("[4/4] 命令回显不翻译，译文不覆盖原文...")
     plain_lines = strip_ansi_bytes(data).splitlines()
-    echo_lines = [line for line in plain_lines if b"cat sample_dmesg.log" in line]
+    # run_real_pty 发送的是绝对路径命令，回显匹配文件名即可
+    echo_lines = [line for line in plain_lines if b"sample_dmesg.log" in line]
     assert echo_lines, "命令回显未原样显示给用户"
     assert all(MOCK_PREFIX.encode() not in line for line in echo_lines), (
         "命令回显被误当日志翻译"
@@ -242,7 +255,7 @@ def main() -> int:
         print("\n提示：在本机真实终端里可跑 `python3 tools/local_smoke_test.py` "
               "触发真实双层 PTY 模式。")
 
-    print("\n全部通过：原文零改动 + 行内译文生效 + 零光标回跳 + mock LLM 兜底链路打通。")
+    print("\n全部通过：原文零改动 + 行内译文生效 + 光标回写全部门控 + mock LLM 兜底链路打通。")
     return 0
 
 

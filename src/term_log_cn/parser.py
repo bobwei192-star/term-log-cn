@@ -51,6 +51,10 @@ _MARKERS: list[tuple[bytes, str]] = [
 PROMPT_ONLY_RE = re.compile(r"^[\w.-]+@[\w.-]+:[^\s]*[#$]\s*$")
 PS2_ONLY_RE = re.compile(r"^>\s*$")
 
+# bash 命令输出前的固定前缀：一个或多个私有模式开/关 + 一个回车
+# （\x1b[?2004l\r）。见 _consume_output 里的处理。
+_LEADING_TOGGLE_CR = re.compile(rb"^(?:\x1b\[\?[0-9;]+[hl])+\r")
+
 # 部分行（无换行）空闲多久后原样刷出：sudo Password: 提示符场景。
 PARTIAL_FLUSH_IDLE = 0.12
 
@@ -80,6 +84,9 @@ class _CallableShim:
         except Exception:
             return ""
 
+    def instant_entry(self, text: str) -> tuple[str, str]:
+        return self.instant_gloss(text), ""
+
     def blocking_translate(self, text: str) -> str:
         return ""
 
@@ -89,6 +96,7 @@ class OutputParser:
         self,
         out: OutputManager,
         translator,  # LogTranslator 或 Callable[[str], str]（兼容旧测试）
+        enrich_worker=None,  # 闲时深加工线程（自进化，v2.7.0）；测试可不传
     ):
         if callable(translator) and not hasattr(translator, "instant_gloss"):
             translator = _CallableShim(translator)
@@ -109,6 +117,9 @@ class OutputParser:
         self._mutex = threading.Lock()
         self._last_feed = time.monotonic()
         self.out.on_async_gloss = self._on_async_gloss
+        # 自进化（v2.7.0）：闲时深加工线程，tick() 检测到终端静默且
+        # 译文队列为空时放行；学习通道绝不阻塞原文（铁律一/二）。
+        self._enrich = enrich_worker
         # LLM 兜底译文：有界"最新行优先"工作队列（4 个工作线程）。
         # 2026-12-12 用户实测（655 行 dmesg）：旧的 ThreadPoolExecutor 按
         # FIFO 提交，就绪的全是已滚出屏幕的行；加上记录链 128 条上限的
@@ -163,7 +174,7 @@ class OutputParser:
                     self.out.write_raw(marker)
 
     def tick(self) -> None:
-        """空闲维护：部分行刷新 + 异步译文安全门补写。
+        """空闲维护：部分行刷新 + 异步译文安全门补写 + 闲时标志。
 
         由外层包装循环（select 超时约 0.2s）周期性调用，不引入额外线程。
         """
@@ -172,10 +183,28 @@ class OutputParser:
             self.out.flush_pending()
         except Exception:
             pass
+        # 闲时判定：终端静默超 ENRICH_IDLE_SECONDS 且译文队列已清空。
+        # 学习通道此时才允许占用 GPU；终端一动立即让路。
+        if self._enrich is not None:
+            from . import knowledge as _knowledge
+
+            idle = (
+                time.monotonic() - self._last_feed > _knowledge.ENRICH_IDLE_SECONDS
+                and not self._gloss_q
+            )
+            try:
+                self._enrich.set_idle(idle)
+            except Exception:
+                pass
 
     def close(self) -> None:
         self._closing = True
         self._wake.set()
+        if self._enrich is not None:
+            try:
+                self._enrich.stop()
+            except Exception:
+                pass
 
     def _on_async_gloss(self) -> None:
         self.stats["gloss"] += 1
@@ -222,6 +251,18 @@ class OutputParser:
         while b"\n" in self.line_buf:
             line, rest = bytes(self.line_buf).split(b"\n", 1)
             self.line_buf = bytearray(rest)
+            # bash 在每条命令输出前发 \x1b[?2004l\r（bracketed paste 关闭
+            # + 回车重绘）。若粘进日志行 raw，行中裸 \r 会判断链、锚点
+            # 作废，第一行输出的译文永远补不上（v2.7.0 真实 PTY 实测）。
+            # 处理：前缀原样写出（原文逐字），日志行单独成记录。
+            m = _LEADING_TOGGLE_CR.match(line)
+            if m:
+                if m.end() == len(line):
+                    # 前缀后还没有内容：先写出前缀，继续等 \n 后的正文
+                    self.out.write_raw(line)
+                    continue
+                self.out.write_raw(line[: m.end()])
+                line = line[m.end():]
             self._emit_line(line + b"\n")
 
     def _flush_partial(self) -> None:
@@ -269,10 +310,17 @@ class OutputParser:
             return
 
         self.stats["lines"] += 1
-        instant = self.translator.instant_gloss(plain) if plain else ""
-        if instant:
+        # 零延迟层：经典语料 / 自进化知识库 / 正则规则。知识库条目
+        # 额外带教学提示（行尾有余量时跟在译文后，v2.7.0）。
+        gloss, hint = "", ""
+        entry = getattr(self.translator, "instant_entry", None)
+        if callable(entry):
+            gloss, hint = entry(plain) if plain else ("", "")
+        else:
+            gloss = self.translator.instant_gloss(plain) if plain else ""
+        if gloss:
             self.stats["gloss"] += 1
-            self.out.write_line(raw, instant)
+            self.out.write_line(raw, gloss, hint)
             return
 
         # 铁律二：原文先立即写出，LLM 兜底译文之后异步补写。
@@ -320,12 +368,32 @@ class OutputParser:
             if not self.out.is_tracked(rec):
                 self.stats["gloss_dropped"] += 1
                 continue
+            hint = ""
+            llm_used = False
             try:
-                gloss = self.translator.blocking_translate(plain)
+                # 知识/语料可能刚被闲时深加工填上：再查一次零延迟层，
+                # 命中就免一次 GPU 调用。
+                entry = getattr(self.translator, "instant_entry", None)
+                if callable(entry):
+                    gloss, hint = entry(plain)
+                if not gloss:
+                    gloss = self.translator.blocking_translate(plain)
+                    llm_used = bool(gloss)
             except Exception:
                 gloss = ""
             if gloss:
-                self.out.queue_gloss(rec, gloss)
+                if llm_used:
+                    # 自进化（v2.7.0）：LLM 译过的行记入 journal，
+                    # 闲时深加工沉淀进知识库，下次零延迟。
+                    try:
+                        from . import knowledge as _knowledge
+
+                        _knowledge.journal_append(
+                            _knowledge.JOURNAL_DEFAULT, plain, gloss
+                        )
+                    except Exception:
+                        pass
+                self.out.queue_gloss(rec, gloss, hint)
 
 
 def strip_for_translate(raw: bytes) -> str:

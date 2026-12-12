@@ -78,7 +78,12 @@ def set_window_size(fd: int) -> None:
 from .width import terminal_size  # noqa: E402  （set_window_size 用到）
 
 
-def run_wrapped_shell(shell: str, translator: LogTranslator, out: OutputManager) -> int:
+def run_wrapped_shell(
+    shell: str,
+    translator: LogTranslator,
+    out: OutputManager,
+    enrich_worker=None,
+) -> int:
     env = os.environ.copy()
     env["TERMLOGCN"] = "1"
     # TERMLOGCN=1 让用户 .bashrc 里的注入块跳过 exec，避免递归包装。
@@ -120,7 +125,7 @@ def run_wrapped_shell(shell: str, translator: LogTranslator, out: OutputManager)
 
     previous_winch = signal.signal(signal.SIGWINCH, on_winch)
 
-    parser = OutputParser(out, translator)
+    parser = OutputParser(out, translator, enrich_worker=enrich_worker)
 
     # 抓包模式：运行期间 touch ~/.termlogcn_capture 即开始抓包，
     # 把内层 PTY 原始字节（in）与写给真终端的字节（out）分别记录，
