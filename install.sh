@@ -82,6 +82,8 @@ for line in lines:
 open(path, "w", encoding="utf-8").write("".join(out))
 print("已移除注入块")
 PYEOF
+    rm -f "${HOME}/.local/bin/logcn"
+    echo "已移除 logcn 命令"
     exit 0
     ;;
 esac
@@ -100,7 +102,21 @@ cp "$BASHRC" "$BASHRC.termlogcn.bak"
 printf '\n%s\n' "$BLOCK" >> "$BASHRC"
 echo "已追加注入块到 $BASHRC"
 echo "备份在 $BASHRC.termlogcn.bak"
+
+# 把 logcn 命令装到 ~/.local/bin（PATH 上），供 off/on/status 使用。
+# 生成式启动器：把项目路径写死进去，拷到哪里都能找到项目。
+BIN_DIR="${HOME}/.local/bin"
+mkdir -p "$BIN_DIR"
+PROJ_DIR="$(cd "$(dirname "$0")" && pwd)"
+cat > "$BIN_DIR/logcn" <<LAUNCHER
+#!/usr/bin/env bash
+# term-log-cn 启动器（由 install.sh 生成，勿手改）
+exec "$PY" "$PROJ_DIR/term_log_cn.py" "\$@"
+LAUNCHER
+chmod +x "$BIN_DIR/logcn"
+echo "已安装 logcn 命令到 $BIN_DIR/logcn"
+
 echo
-echo "临时关闭: touch ~/.term_log_cn_off   （删除该文件即恢复）"
+echo "开关: logcn off 关闭 / logcn on 开启 / logcn status 查看状态（只影响新开的终端）"
 echo "完全卸载: $0 --uninstall"
 echo "新开一个终端即可生效（当前终端需 source ~/.bashrc 或重开）。"

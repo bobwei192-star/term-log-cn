@@ -2,6 +2,159 @@
 
 All notable changes to this project are documented here.
 
+## [2.5.6] - 2026-12-12
+
+### Fixed
+- **Cursor flicker during gloss write-back.** Gloss flush moves the real
+  cursor up/down; the visible terminal cursor visibly jumped on every
+  write-back. Flush output is now wrapped atomically with DECTCEM
+  (`\x1b[?25l` ... `\x1b[?25h`): hide cursor, move/write, restore — all in
+  a single `write()`. No-target flushes emit no cursor sequences at all.
+
+### Changed
+- Offscreen pending glosses are abandoned once (`_Record.abandoned`) so
+  they stop being retried (and stop spamming `GLOSS_FLUSH_SKIP` every 2s
+  forever with a stuck `pending=23`).
+
+### Note
+- Terminal scrollback above the visible screen cannot be annotated — that
+  is a terminal limitation, not a tool bug. The translate-newest-first
+  queue already maximizes coverage of what is on screen.
+
+## [2.5.5] - 2026-12-12
+
+### Fixed
+- **Large dumps showed zero glosses for tens of minutes (critical).**
+  User ran `sudo dmesg` (~655 lines): translations completed in FIFO order,
+  so only lines that had already scrolled offscreen became ready, while the
+  lines still visible at the bottom were queued last (~9s/line × 4 workers →
+  30+ minutes of nothing on screen). The translator now uses a bounded
+  **newest-first** work queue: the bottom (visible) lines are translated
+  first.
+- **Useless backlog wasted local GPU.** With >128-record dumps the record
+  chain (maxlen=128) evicts old records, yet the old pool kept translating
+  those lines forever; their glosses could never be written. The queue now
+  caps at 64 pending lines and drops the OLDEST (already offscreen), and
+  `queue_gloss()` cleanly refuses orphaned (evicted) records
+  (`GLOSS_ORPHAN_SKIP`, `gloss_dropped` stat).
+- **Model junk leaked into glosses.** Reasoning/analysis text
+  (`思考过程：…`, `The user wants…`), `翻译：/翻译结果：` prefixes and
+  multi-line bodies were written verbatim to the terminal. `sanitize_gloss()`
+  now strips prefixes, rejects analysis lines, and collapses the gloss to a
+  single line.
+
+### Changed
+- Parser uses 4 persistent worker threads over a bounded LIFO queue
+  (replaces unbounded `ThreadPoolExecutor` FIFO submission).
+
+## [2.5.2] - 2026-12-12
+
+### Fixed
+- **Async gloss never arrived on real terminals (critical).** PTY output ends
+  lines with `\r\n` (ONLCR); the record marked any line containing `\r` as
+  layout-unpredictable, so the gated backfill refused **every** real-terminal
+  line and LLM glosses never appeared. `breaks_chain` now only inspects the
+  line body (a bare `\r` inside/ending the body still breaks the chain).
+- **Color loss protection.** If a line's SGR state is not self-closed (color
+  spans multiple lines), the gloss is skipped entirely: appending a gloss with
+  a trailing `\x1b[0m` would truncate the carried-over color and all
+  following lines would lose it (user-observed blue dmesg lines turning
+  plain). Self-closed lines (e.g. `dmesg --color=always` per-line color) keep
+  their glosses.
+- **Startup banner off by default** (user request: no extra output at all).
+  Set `TERMLOGCN_BANNER=1` explicitly to show it.
+
+### Added
+- **Byte capture for diagnosis**: `touch ~/.termlogcn_capture` while the
+  wrapped shell is running records raw inner-PTY bytes to
+  `~/termlogcn_capture.in` and bytes written to the real terminal to
+  `~/termlogcn_capture.out`, for exact diffing when something looks off.
+
+## [2.5.1] - 2026-12-12
+
+### Added
+- **`logcn off` / `logcn on` / `logcn status`** — terminal commands to disable /
+  re-enable / check the feature. Implemented as flag-file management of
+  `~/.term_log_cn_off` and only affects terminals opened afterwards.
+  `install.sh` now generates a `~/.local/bin/logcn` launcher pointing at the
+  project; `--uninstall` removes it.
+
+### Changed
+- **Wi-Fi / cfg80211 lines are NOT covered by local rules** (user decision):
+  lines like `wlp19s0: Connection to AP ... lost` / `authenticate with` /
+  `RX AssocResp` deliberately fall through to the LLM fallback, which
+  produces a full-line Chinese gloss asynchronously.
+
+## [2.5.0] - 2026-12-12
+
+### Fixed
+- **sudo password prompt delayed / invisible (critical).** `sudo` writes its
+  `Password:` prompt without a trailing newline; the line buffer used to hold
+  it until a newline arrived, so the prompt appeared late or never and users
+  typed their password blind (3 failed authentications in the field). Partial
+  lines are now flushed as-is after 120 ms of idleness. Prompt-region bytes
+  are never translated or glossed.
+- **Raw output no longer blocked by translation (iron rule #1).** In 2.4.0 the
+  LLM fallback was synchronous: every untranslated line waited 1–2 s for the
+  local model before the raw bytes were shown. `sudo dmesg` felt frozen.
+
+### Changed
+- **Async gloss architecture (iron rule #2).** Raw lines are emitted the
+  instant they arrive — the speed and form of original output are identical
+  to a plain terminal. Local-rule glosses stay inline (zero delay). LLM
+  fallback glosses are translated in a background worker and appended to the
+  same line afterwards via a **gated cursor move**: the move only happens when
+  a deterministic record chain proves the exact layout (contiguous records,
+  all newline-terminated, no carriage-return/unknown CSI, terminal width
+  unchanged, target rows visible on screen, gloss fits in the trailing
+  whitespace). If any gate fails, the gloss is dropped — the original output
+  is never touched. The cursor is always restored to its exact origin under
+  the output lock.
+- The old "no cursor movement ever" rule is superseded by the gated-append
+  design; blind DECSC/DECRC overlays remain removed forever. See
+  `target.md` for the full iron rules.
+
+## [2.4.0] - 2026-12-12
+
+### Added
+- **Local LLM fallback support.** The wire protocol is OpenAI Chat Completions
+  compatible; for this project the supported local engines are **Gufo** and
+  **Strata** (both serve Qwen4-35B-A3B on `127.0.0.1:8080/v1`). Local URLs
+  (`localhost` / `127.0.0.1` / `::1`) are enabled without an API key.
+- **Persistent config file `~/.termlogcn.json`.** Environment variables still
+  take precedence; supported keys: `base_url`, `model`, `api_key`, `local`,
+  `timeout`, `max_tokens`. This makes the auto-injected shell work with a local
+  model without editing `.bashrc` again.
+- Added `tools/check_local_llm.py` to probe the configured endpoint before
+  opening a real terminal.
+
+### Changed
+- Renamed the generic client to `ChatCompletionsTranslator`; `ArkTranslator`
+  remains as a compatibility alias. Startup banner now shows the real backend
+  name, e.g. `fallback=ChatCompletionsTranslator`.
+- Default timeout is 30s for local endpoints (8s for remote) and `max_tokens`
+  is configurable, because local MoE models can be slow on the first request.
+
+### Note
+- The fallback call is still **synchronous**: the gloss must be ready before
+  `write_line()` emits the raw line, otherwise we would need cursor jumps,
+  which are strictly forbidden. A slow local model will delay output lines;
+  keep `TERMLOGCN_TIMEOUT` bounded and prefer local rules for hot paths.
+
+## [2.3.2] - 2026-12-12
+
+### Fixed
+- **Command echo can no longer be translated when the OSC prompt marker is
+  missing.** Real terminals showed a pasted command line receiving the USB
+  translation suffix because readline/bracketed-paste redraw dropped the
+  marker, leaving the parser in output mode. The parser now also recognizes a
+  bare `user@host:~$` / `> ` prompt line, emits it verbatim, and treats the
+  following line as command echo (never translated).
+- **Re-assert the marked prompt before every prompt.** The generated rcfile
+  now appends a `PROMPT_COMMAND` hook that resets `PS1/PS2`, so a user
+  `.bashrc` that rewrites `PS1` dynamically cannot silently disable marker
+  detection.
+
 ## [2.3.1] - 2026-12-12
 
 ### Fixed

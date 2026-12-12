@@ -83,20 +83,88 @@ cat sample_dmesg.log | python3 term_log_cn.py --stdin
 
 ## Translation sources
 
-1. **Local rules** — USB / HID / hub / audit / AppArmor / workqueue / overlayfs / git errors, instant and offline. Matched rules take priority.
-2. **Cloud fallback** — for unrecognized lines, an OpenAI-compatible Chat Completions endpoint (default: Volcengine Ark `doubao-seed-2-0-mini`) is called **synchronously** so the gloss can be spliced into the same write as the raw line. With no key configured this path is disabled entirely, so there is zero blocking.
-3. **No API configured** — a local glossary does rough word-level translation; nothing leaves the machine.
+1. **Local rules** — USB / HID / hub / audit / AppArmor / workqueue / overlayfs / git errors, instant and offline. Matched glosses are spliced inline in the same write as the raw line.
+2. **External fallback** — for unrecognized lines, an OpenAI Chat Completions compatible endpoint is called **asynchronously** in a background worker. This can be Volcengine Ark or a local model (Gufo / Strata on `127.0.0.1:8080/v1`).
+3. **No backend configured** — a local glossary does rough word-level translation; nothing leaves the machine.
 
-Configure the cloud backend:
+> **Design guarantee (iron rules, see `target.md`):** raw output is emitted the instant it arrives — speed and form identical to a plain terminal. Async fallback glosses are appended to the same line afterwards via a *gated cursor move*; if any safety condition fails (layout chain broken, terminal resized, line scrolled off screen, gloss doesn't fit) the gloss is silently dropped and the original output is never touched. Partial lines without a newline (e.g. sudo's `Password:` prompt) are flushed as-is after 120 ms and are never translated.
 
-```bash
-export ARK_API_KEY='...'
-export ARK_BASE_URL='https://ark.cn-beijing.volces.com/api/v3'
-export ARK_MODEL='doubao-seed-2-0-mini'
-# or the explicit names: TERMLOGCN_API_KEY / TERMLOGCN_BASE_URL / TERMLOGCN_MODEL
+### Use a local Qwen model (recommended for offline use)
+
+This project deliberately supports only two local inference engines: **Gufo** and **Strata**. Both expose an OpenAI-compatible API on `http://127.0.0.1:8080/v1`. Do not use llama.cpp, Ollama or vLLM for this integration.
+
+### Gufo (AMD Strix Halo / gfx1151)
+
+Gufo has first-class Qwen4-35B-A3B support (Q4 and Q8) with DFlash2 speculative decoding. Using the Podman helper from the Gufo quickstart:
+
+```sh
+gufo() {
+  podman run --rm -it --network host \
+    --userns=keep-id:uid=1000,gid=1000 --group-add keep-groups \
+    --device /dev/kfd --device /dev/dri --device /dev/accel/accel0 \
+    --ulimit memlock=-1 \
+    -v ./models:/models:ro \
+    -v gufo-extensions:/home/gufo/.local/share/gufo/extensions \
+    ghcr.io/gufo-org/toolboxes/gufo-runtime:latest gufo "$@"
+}
+
+gufo model install qwen4-35b-a3b-q4     # or -q8; prints model + drafter paths
+
+gufo serve llm --model qwen4-35b-a3b-q4 \
+  --speculative dflash2 --dflash-model <drafter path printed by install>
 ```
 
-Disable cloud: `python3 term_log_cn.py --no-cloud`.
+The quickstart uses host networking, so the OpenAI endpoint is `http://localhost:8080/v1`. If GPU setup fails, run `gufo diagnose` first.
+
+### Strata (consumer GPUs incl. Strix Halo)
+
+Strata ships Qwen4-35B-A3B packs (Compact / Balanced / Ultra) and accepts existing GGUF files. Install the terminal app and launch interactively:
+
+```sh
+curl -fsSL --connect-timeout 15 --max-time 120 \
+  https://github.com/Niko1221/Strata/releases/latest/download/install.sh -o install.sh && sh install.sh
+
+strata launch                 # choose Qwen4-35B-A3B in the model screen
+# or, with files you already downloaded:
+strata launch --model-path /path/to/Qwen4-35B-A3B --no-tui
+strata launch --show-key      # if Strata generated an API key
+```
+
+Default endpoint is `http://127.0.0.1:8080`. `strata connect` prints ready-made client configs.
+
+Then write `~/.termlogcn.json` (created once, read by the auto-injected shell):
+
+```json
+{
+  "base_url": "http://127.0.0.1:8080/v1",
+  "model": "qwen4-35b-a3b-q4",
+  "local": true,
+  "timeout": 30,
+  "max_tokens": 128
+}
+```
+
+For Gufo use the `--served-model-name` value (or `qwen4-35b-a3b-q4` when installed by `gufo model install`). For Strata use the model name reported by `/v1/models`. If Strata generated an API key, add `"api_key": "..."` from `strata launch --show-key`. For a remote model, add `"api_key": "..."`.
+
+Environment variables override the file and are useful for one-off tests:
+
+```bash
+export TERMLOGCN_BASE_URL='http://127.0.0.1:8080/v1'
+export TERMLOGCN_MODEL='qwen4-35b-a3b-q4'
+export TERMLOGCN_LOCAL=1
+export TERMLOGCN_TIMEOUT=30
+```
+
+Probe the endpoint before opening a real terminal:
+
+```bash
+python3 tools/check_local_llm.py
+```
+
+The banner on a new terminal should show:
+`[term-log-cn 2.4.0] active | overlay=on | fallback=ChatCompletionsTranslator`.
+
+Disable the external backend entirely: `python3 term_log_cn.py --no-cloud`.
 
 The translator is a pluggable `Translator` protocol (`translate_line(text) -> str`), so other backends can be injected without touching the output path.
 

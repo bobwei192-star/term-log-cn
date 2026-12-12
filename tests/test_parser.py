@@ -76,6 +76,22 @@ class ParserTests(unittest.TestCase):
             ],
         )
 
+    def test_prompt_without_marker_still_skips_command_echo(self):
+        # 用户实测：粘贴命令时 readline 重绘吞掉 OSC 标记，命令回显里的
+        # "New USB device found" 被误当日志翻译。独立提示符行必须兜底。
+        self.feed(b"aaa@V2:~$\n")
+        echo = (
+            b"printf '%s\\n' '[  123.456] usb 1-1: New USB device found, "
+            b"idVendor=046d, idProduct=c52b, bcdDevice= 1.00'\n"
+        )
+        written = self.feed(echo)
+        self.assertEqual(written, echo)
+        self.assertEqual(self.emitted, [])
+
+        # 切回 output 模式后，真正的日志行仍然要翻译。
+        self.feed(b"[  1.0] hub 2-1: 4 ports detected\n")
+        self.assertEqual(self.emitted, ["[  1.0] hub 2-1: 4 ports detected"])
+
 
 if __name__ == "__main__":
     unittest.main()

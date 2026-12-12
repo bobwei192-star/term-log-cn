@@ -10,9 +10,9 @@
 
 两种模式都断言：
     1. 原文每一行逐字完整（原文零改动）。
-    2. 叠加序列 DECSC / 淡色 SGR / DECRC 被写入。
+    2. 淡色 SGR 被写入，且没有任何光标保存/恢复/上移序列。
     3. 本地规则未命中的行走 mock LLM 兜底，出现“【mock】”。
-    4. 去掉全部 ANSI 后原文仍连续、未被译文覆盖或插入。
+    4. 命令回显原样显示但不翻译；去掉 ANSI 后原文连续、未被覆盖。
 
 不需要 API key 或网络。用法： python3 tools/local_smoke_test.py
 """
@@ -31,7 +31,6 @@ ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 SRC = os.path.join(ROOT, "src")
 sys.path.insert(0, SRC)
 
-from term_log_cn.cloud import AsyncTranslator  # noqa: E402
 from term_log_cn.mock import MockTranslator  # noqa: E402
 from term_log_cn.output import OutputManager  # noqa: E402
 from term_log_cn.parser import PROMPT_MARKER, OutputParser  # noqa: E402
@@ -168,24 +167,9 @@ def run_simulated_stream(timeout: float = 5.0) -> bytes:
 
         sink = io.BytesIO()
         out = OutputManager(sink, overlay_enabled=True)
-        mock = MockTranslator(delay=0.01)
-        cloud = AsyncTranslator(mock, out)
-        translator = LogTranslator(cloud, out)
-        parser = OutputParser(
-            out, lambda text, info: translator.translate(text, info)
-        )
+        translator = LogTranslator(MockTranslator(delay=0.0))
+        parser = OutputParser(out, translator.translate)
         parser.feed(bytes(stream))
-
-        # 等异步兜底完成
-        deadline = time.monotonic() + timeout
-        while time.monotonic() < deadline:
-            with cloud.cache_lock:
-                cached = any(MOCK_ORIGINAL in k for k in cloud.cache)
-            if cached:
-                break
-            time.sleep(0.01)
-        time.sleep(0.05)
-        cloud.shutdown()
         return sink.getvalue()
     finally:
         width_mod.terminal_size = original
@@ -195,10 +179,11 @@ def run_simulated_stream(timeout: float = 5.0) -> bytes:
 
 def verify(data: bytes, mode: str) -> None:
     print(f"[模式] {mode}")
-    print(f"[1/4] 叠加序列（DECSC / 淡色 SGR / DECRC）...")
-    assert b"\x1b7" in data, "缺少 DECSC，叠加未绘制"
-    assert b"\x1b8" in data, "缺少 DECRC，光标未恢复"
-    assert b"\x1b[38;5;245m" in data, "缺少淡色叠加 SGR"
+    print("[1/4] 淡色行内译文存在，且无任何光标回跳...")
+    assert b"\x1b[38;5;245m" in data, "缺少淡色行内译文 SGR"
+    assert b"\x1b7" not in data, "出现 DECSC，违反零光标保存"
+    assert b"\x1b8" not in data, "出现 DECRC，违反零光标恢复"
+    assert not re.search(rb"\x1b\[[0-9]*A", data), "出现光标上移，可能污染命令行"
     print("      OK")
 
     plain = strip_ansi_bytes(data)
@@ -221,8 +206,13 @@ def verify(data: bytes, mode: str) -> None:
     )
     print("      OK")
 
-    print("[4/4] 中文译文与原文不重叠（译文起始列 > 原文末尾列）...")
-    # 直接校验列网格：逐行算 start_col 必须 > 末行占用列
+    print("[4/4] 命令回显不翻译，译文不覆盖原文...")
+    plain_lines = strip_ansi_bytes(data).splitlines()
+    echo_lines = [line for line in plain_lines if b"cat sample_dmesg.log" in line]
+    assert echo_lines, "命令回显未原样显示给用户"
+    assert all(MOCK_PREFIX.encode() not in line for line in echo_lines), (
+        "命令回显被误当日志翻译"
+    )
     import term_log_cn.width as width_mod
 
     original = width_mod.terminal_size
@@ -252,7 +242,7 @@ def main() -> int:
         print("\n提示：在本机真实终端里可跑 `python3 tools/local_smoke_test.py` "
               "触发真实双层 PTY 模式。")
 
-    print("\n全部通过：原文零改动 + 叠加生效 + mock LLM 兜底链路打通。")
+    print("\n全部通过：原文零改动 + 行内译文生效 + 零光标回跳 + mock LLM 兜底链路打通。")
     return 0
 
 

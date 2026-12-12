@@ -6,13 +6,13 @@ import argparse
 import os
 import sys
 
-from .cloud import ArkTranslator, Translator, load_cloud_config
+from .cloud import ChatCompletionsTranslator, Translator, load_cloud_config
 from .debug import log as dlog
 from .output import OutputManager
 from .shell import run_stdin_mode, run_wrapped_shell
 from .translator import LogTranslator
 
-__version__ = "2.3.1"
+__version__ = "2.5.6"
 
 
 def build_parser() -> argparse.ArgumentParser:
@@ -60,11 +60,42 @@ def build_translator(args) -> LogTranslator:
 
         fallback = MockTranslator(mock_delay_from_env())
     elif config.enabled:
-        fallback = ArkTranslator(config)
+        fallback = ChatCompletionsTranslator(config)
     return LogTranslator(fallback)
 
 
+OFF_FILE = os.path.expanduser("~/.term_log_cn_off")
+
+
+def manage_switch(cmd: str) -> int:
+    """开关/查询功能：off 关闭、on 开启、status 查看当前状态。
+
+    开关只影响**之后新开的终端**；已打开的终端不受影响。
+    """
+    if cmd == "off":
+        with open(OFF_FILE, "w", encoding="utf-8") as fh:
+            fh.write("disabled by term-log-cn off\n")
+        print(f"已关闭：新开的终端不再启用 term-log-cn（标记文件 {OFF_FILE}）")
+        print("注意：当前已打开的终端不受影响，需要新开终端才生效。")
+        return 0
+    if cmd == "on":
+        try:
+            os.remove(OFF_FILE)
+        except FileNotFoundError:
+            pass
+        print(f"已开启：新开的终端恢复启用 term-log-cn（已删除 {OFF_FILE}）")
+        print("注意：当前已打开的终端不受影响，需要新开终端才生效。")
+        return 0
+    # status
+    enabled = not os.path.exists(OFF_FILE)
+    print(f"term-log-cn {'enabled' if enabled else 'disabled'}（{OFF_FILE} {'不存在' if enabled else '存在'}）")
+    return 0
+
+
 def main(argv: list[str] | None = None) -> int:
+    argv = list(sys.argv[1:] if argv is None else argv)
+    if argv and argv[0] in {"off", "on", "status"}:
+        return manage_switch(argv[0])
     args = build_parser().parse_args(argv)
     if args.stdin:
         # 管道模式：只在 stdout 是真 TTY 时才叠加，保证重定向/管道零污染。
@@ -78,9 +109,9 @@ def main(argv: list[str] | None = None) -> int:
     if args.stdin:
         return run_stdin_mode(translator, out)
 
-    # 启动横幅：写到 stderr，让用户一眼确认包装器已介入。
-    # 只在交互 TTY 且未显式关闭时显示；stderr 不进入日志输出流。
-    if os.environ.get("TERMLOGCN_BANNER", "1").lower() not in {"0", "false", "no", "off"}:
+    # 启动横幅：默认关闭（用户明确要求不在终端显示任何多余内容）。
+    # 排障时可 TERMLOGCN_BANNER=1 显式打开；写到 stderr，不进日志输出流。
+    if os.environ.get("TERMLOGCN_BANNER", "0").lower() in {"1", "true", "yes", "on"}:
         if os.isatty(sys.stderr.fileno()):
             fallback = type(translator.translator).__name__ if translator.translator else "local-only"
             try:
