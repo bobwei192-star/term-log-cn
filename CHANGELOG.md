@@ -2,6 +2,33 @@
 
 All notable changes to this project are documented here.
 
+## [2.3.0] - 2026-12-12
+
+### Fixed (critical)
+- **Cursor-jump overlay removed.** The old renderer wrote the raw line first,
+  then used `DECSC/DECRC` (`ESC 7`/`ESC 8`) plus a large cursor-up jump to paint
+  the translation back onto the line. In a real interactive shell this corrupts
+  the cursor: asynchronous translations landed on the input line and were
+  executed as commands (user reproduced `"份额为: command not found"`). The
+  renderer is now `OutputManager.write_line()`: raw text and its translation are
+  written in a **single write**, the cursor only moves forward. No save/restore,
+  no cursor-up — it is now physically impossible to contaminate the command line
+  or alter the original log.
+- **PS1 prompt marker was being overwritten.** Debian's default `~/.bashrc`
+  unconditionally reassigns `PS1`, wiping the injected OSC marker, so command
+  echoes were treated as log lines and translated. The wrapper now launches bash
+  with a generated `--rcfile` that sources the user's `.bashrc` first and then
+  re-asserts the marked `PS1/PS2` last.
+
+### Changed
+- Fallback translation (`--mock-llm` / cloud) is now synchronous and returns a
+  string that is spliced into `write_line()`. With no API key the translator is
+  `None`, so there is zero blocking. Removed the background overlay callback that
+  caused the corruption. `draw_overlay()` is retained as a no-op for compatibility.
+- `OutputParser` now passes prompt/command-echo bytes through verbatim (visible to
+  the user) but never translates them.
+- `tools/reproduce_bugs.py` verifies both fixes deterministically.
+
 ## [2.2.0] - 2026-12-12
 
 ### Added

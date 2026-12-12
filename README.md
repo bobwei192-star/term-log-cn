@@ -14,13 +14,13 @@ This project has one non-negotiable rule:
 
 How that is guaranteed:
 
-- `OutputManager.write_raw()` is the **only** path that emits original text, byte for byte.
-- The Chinese gloss is drawn with `DECSC`/`DECRC` (`\x1b7` / `\x1b8`) into the empty cells **after** the original line, then the cursor and character attributes are restored. It never writes into the log stream.
-- Position comes from a **deterministic column grid**: the gloss starts at `last_used_column + 2` (one column of gap), and is truncated to the remaining columns. If the last physical line is full, the gloss is skipped entirely.
-- After a wrapped line, the cursor moves up **exactly one row** to reach the final physical line — never the full row count (that would land on line 1 and overlap the original).
-- ANSI colors in the original are preserved. There is no fake alpha channel; the gloss uses a light gray-white (`256-color 245`) to simulate a translucent overlay, which reads well on dark red / purple terminals.
+- `OutputManager.write_line()` emits the raw text and its gloss in a **single write**: raw bytes first (unchanged), then a space, a light-gray Chinese gloss, and an attribute reset — all before the newline. The cursor only ever moves forward.
+- **No cursor save/restore or cursor-up sequences** (`\x1b7`/`\x1b8`/`\x1b[NA`) are used at all. The previous design painted the raw line first and jumped the cursor back to add the gloss; in a real shell this corrupted the cursor and leaked Chinese text onto the command line (reproduced as `份额为: command not found`). That approach has been removed.
+- Position comes from a **deterministic column grid**: the gloss starts one column after the text on the final physical line and is truncated to the remaining columns. If that line is full, the gloss is skipped entirely.
+- ANSI colors in the original are preserved byte for byte. There is no fake alpha channel; the gloss uses a light gray-white (`256-color 245`), which reads well on dark red / purple terminals.
+- Prompt and command-echo bytes are passed through verbatim (still visible) but are never translated. A generated `--rcfile` re-asserts the prompt marker last so Debian's default `.bashrc` cannot overwrite it.
 
-Non-TTY output (pipes, redirection) disables the overlay completely, so piped bytes are identical to the input.
+Non-TTY output (pipes, redirection) disables the gloss completely, so piped bytes are identical to the input.
 
 ## Install
 
@@ -84,7 +84,7 @@ cat sample_dmesg.log | python3 term_log_cn.py --stdin
 ## Translation sources
 
 1. **Local rules** — USB / HID / hub / audit / AppArmor / workqueue / overlayfs / git errors, instant and offline. Matched rules take priority.
-2. **Cloud fallback** — for unrecognized lines, an OpenAI-compatible Chat Completions endpoint (default: Volcengine Ark `doubao-seed-2-0-mini`) is called asynchronously; the result is drawn only if the target line is still visible. It never blocks output.
+2. **Cloud fallback** — for unrecognized lines, an OpenAI-compatible Chat Completions endpoint (default: Volcengine Ark `doubao-seed-2-0-mini`) is called **synchronously** so the gloss can be spliced into the same write as the raw line. With no key configured this path is disabled entirely, so there is zero blocking.
 3. **No API configured** — a local glossary does rough word-level translation; nothing leaves the machine.
 
 Configure the cloud backend:
@@ -103,10 +103,10 @@ The translator is a pluggable `Translator` protocol (`translate_line(text) -> st
 ## Local testing with a mock LLM
 
 No API key or network needed. A built-in `MockTranslator` implements the same
-`Translator` protocol as the cloud client, so the exact same async fallback
-pipeline (thread pool → cache → overlay) is exercised; it just returns
-deterministic Chinese with a `【mock】` prefix so you can tell those lines came
-from the fallback rather than local rules.
+`Translator` protocol as the cloud client, so the exact same fallback path
+(local rule miss → translator → `write_line` splice) is exercised; it just
+returns deterministic Chinese with a `【mock】` prefix so you can tell those
+lines came from the fallback rather than local rules.
 
 ```bash
 # Wrap a shell with the mock backend, then type commands as usual:
@@ -126,8 +126,14 @@ feeds a simulated stream through the real parser/renderer/fallback code):
 python3 tools/local_smoke_test.py
 ```
 
-It asserts: overlay sequences present, original lines byte-for-byte intact,
-`【mock】` fallback triggered, and no overlap.
+It asserts: gloss spliced inline, original lines byte-for-byte intact,
+`【mock】` fallback triggered, and no cursor-jump sequences.
+
+Bug-regression check (deterministic, no PTY needed):
+
+```bash
+python3 tools/reproduce_bugs.py   # verifies both the cursor-jump and PS1-marker fixes
+```
 
 ## Project layout
 
@@ -135,8 +141,8 @@ It asserts: overlay sequences present, original lines byte-for-byte intact,
 src/term_log_cn/
   width.py       column grid, wrapping, truncation, overlay position (core invariant)
   rules.py       local translation rules and glossary
-  output.py      write_raw (single original-output path) + overlay drawing
-  cloud.py       Translator protocol, Ark client, async cache/queue
+  output.py      write_line (single output path: raw + inline gloss, no cursor jumps)
+  cloud.py       Translator protocol, Ark client
   mock.py        offline MockTranslator for local testing
   parser.py      PTY stream parsing, prompt/alt-screen handling
   shell.py       PTY wrapper and stdin mode

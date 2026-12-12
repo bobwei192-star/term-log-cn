@@ -90,25 +90,48 @@ class RawOutputTests(unittest.TestCase):
         out.write_raw(original)
         self.assertEqual(buf.getvalue(), original)
 
-    def test_overlay_restores_cursor(self):
+    def test_write_line_keeps_raw_verbatim(self):
+        """原文逐字不变：原文 body 必须原样出现在输出中。"""
         buf = io.BytesIO()
         out = OutputManager(buf, overlay_enabled=True)
-        info = compute_overlay_position("short line", 0, 100)
-        out.draw_overlay("短行", info, immediate=True)
+        raw = b"[  1.234] usb 1-1: new device\n"
+        out.write_line(raw, "发现新设备")
         data = buf.getvalue()
-        self.assertIn(b"\x1b7", data)   # DECSC
-        self.assertIn(b"\x1b8", data)   # DECRC
-        self.assertIn(b"\x1b[1A", data)  # 只上移 1 行到最后物理行
+        self.assertIn(b"[  1.234] usb 1-1: new device", data)
+        self.assertTrue(data.endswith(b"\n"))
 
-    def test_overlay_does_not_use_rows_for_cursor_up(self):
-        """长行折行后，上移量必须是 1，不能是 rows。"""
+    def test_write_line_never_moves_cursor(self):
+        """绝不出现光标保存/回跳/上移——那是污染命令行的根源。"""
         buf = io.BytesIO()
         out = OutputManager(buf, overlay_enabled=True)
-        info = compute_overlay_position("x" * 250, 0, 100)
-        out.draw_overlay("译文译文译文", info, immediate=True)
+        out.write_line(b"short line\n", "短译文")
         data = buf.getvalue()
-        self.assertIn(b"\x1b[1A", data)
-        self.assertNotIn(b"\x1b[3A", data)
+        for bad in (b"\x1b7", b"\x1b8", b"\x1b[1A", b"\x1b[A"):
+            self.assertNotIn(bad, data)
+        self.assertIn(b"\x1b[38;5;245m", data)  # 淡色译文
+        self.assertIn(b"\x1b[0m", data)          # 属性恢复
+
+    def test_write_line_translation_before_eol(self):
+        """译文必须插在换行符之前，才是同一行末尾。"""
+        buf = io.BytesIO()
+        out = OutputManager(buf, overlay_enabled=True)
+        out.write_line(b"hub 4 ports detected\n", "检测到4个端口")
+        data = buf.getvalue()
+        self.assertLess(data.index(b"\x1b[38;5;245m"), data.rindex(b"\n"))
+
+    def test_write_line_no_passthrough_when_disabled(self):
+        buf = io.BytesIO()
+        out = OutputManager(buf, overlay_enabled=False)
+        out.write_line(b"raw\n", "译文")
+        self.assertEqual(buf.getvalue(), b"raw\n")
+
+    def test_full_line_skips_translation(self):
+        """原文占满末行时无空白，译文完全跳过，原文不变。"""
+        buf = io.BytesIO()
+        out = OutputManager(buf, overlay_enabled=True)
+        raw = b"x" * 100 + b"\n"
+        out.write_line(raw, "不该出现")
+        self.assertEqual(buf.getvalue(), raw)
 
 
 if __name__ == "__main__":

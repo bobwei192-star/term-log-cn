@@ -9,7 +9,6 @@ from __future__ import annotations
 from typing import Callable
 
 from .output import OutputManager
-from .width import OverlayPosition, strip_ansi
 
 PROMPT_MARKER = b"\x01\x1b]1337;TERMLOGCN-PROMPT\x07\x02"
 CONT_MARKER = b"\x01\x1b]1337;TERMLOGCN-CONT\x07\x02"
@@ -21,10 +20,10 @@ class OutputParser:
     def __init__(
         self,
         out: OutputManager,
-        on_line: Callable[[str, OverlayPosition], None],
+        translate: Callable[[str], str],
     ):
         self.out = out
-        self.on_line = on_line
+        self.translate = translate
         self.buf = bytearray()
         self.line_buf = bytearray()
         self.mode = "output"  # output | prompt
@@ -77,10 +76,15 @@ class OutputParser:
         if not chunk:
             return
         if self.mode == "prompt":
+            # 提示符与命令回显：原样透传给用户看，但不翻译、不加译文。
             if b"\n" in chunk:
-                rest = chunk.split(b"\n", 1)[1]
+                head, rest = chunk.split(b"\n", 1)
+                self.out.write_raw(head + b"\n")
                 self.mode = "output"
-                self._consume_output(rest)
+                if rest:
+                    self._consume_output(rest)
+            else:
+                self.out.write_raw(chunk)
             return
         if self.in_alt_screen:
             self.out.write_raw(chunk)
@@ -102,10 +106,24 @@ class OutputParser:
         self._emit_line(line + b"\n")
 
     def _emit_line(self, raw: bytes) -> None:
-        # 原文先原样写出，之后的所有叠加都只是临时绘制并恢复光标。
-        self.out.write_raw(raw)
-        plain = strip_ansi(raw)
-        if not plain:
-            return
-        info = self.out.make_line_info(plain)
-        self.on_line(plain, info)
+        # 先同步拿到译文，再和原文在同一次写入里输出。
+        # 绝不先写原文再回头叠加——那是污染命令行的根源。
+        plain = strip_for_translate(raw)
+        translation = ""
+        if plain:
+            try:
+                translation = self.translate(plain)
+            except Exception:
+                translation = ""
+        self.out.write_line(raw, translation)
+
+
+def strip_for_translate(raw: bytes) -> str:
+    """去掉 ANSI/OSC/控制字符，得到用于翻译的纯文本。"""
+    import re
+
+    text = raw.decode("utf-8", errors="replace")
+    text = re.sub(r"\x1b\[[0-?]*[ -/]*[@-~]", "", text)
+    text = re.sub(r"\x1b\][^\x07]*(?:\x07|\x1b\\)", "", text)
+    text = re.sub(r"[\x00-\x1f\x7f]", "", text)
+    return text.strip()

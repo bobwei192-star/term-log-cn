@@ -23,7 +23,7 @@ class ParserTests(unittest.TestCase):
         self.out = OutputManager(self.buf, overlay_enabled=False)
         self.emitted = []
         self.parser = OutputParser(
-            self.out, lambda text, info: self.emitted.append(text)
+            self.out, lambda text: self.emitted.append(text) or ""
         )
 
     def feed(self, data: bytes):
@@ -60,14 +60,21 @@ class ParserTests(unittest.TestCase):
             b"[  2.0] Manufacturer: USB 2.0 Hub\n",
             CONT_MARKER + b"> \n",
         ]
-        # 提示符标记及其后的命令回显是设计上跳过的（不算日志）；
-        # 其余日志行的字节必须逐字原样写出。
-        expected = (
-            b"[  1.0] usb 1-1: new device\n"
-            b"[  2.0] Manufacturer: USB 2.0 Hub\n"
+        # 所有字节逐字原样透传：日志行、提示符、命令回显都不会被删改。
+        # 命令回显只是“不翻译”，不是“不显示”。
+        expected = b"".join(
+            c.replace(PROMPT_MARKER, b"").replace(CONT_MARKER, b"") for c in chunks
         )
         actual = b"".join(self.feed(c) for c in chunks)
         self.assertEqual(actual, expected)
+        # 只有日志行送进翻译器，命令回显/提示符不算日志。
+        self.assertEqual(
+            self.emitted,
+            [
+                "[  1.0] usb 1-1: new device",
+                "[  2.0] Manufacturer: USB 2.0 Hub",
+            ],
+        )
 
 
 if __name__ == "__main__":

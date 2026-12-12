@@ -6,18 +6,18 @@ import argparse
 import os
 import sys
 
-from .cloud import AsyncTranslator, load_cloud_config
+from .cloud import ArkTranslator, Translator, load_cloud_config
 from .output import OutputManager
 from .shell import run_stdin_mode, run_wrapped_shell
 from .translator import LogTranslator
 
-__version__ = "2.2.0"
+__version__ = "2.3.0"
 
 
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
         prog="term-log-cn",
-        description="透明 shell 输出逐行中文直译器：原文零改动，译文末尾续写叠加。",
+        description="透明 shell 输出逐行中文直译器：原文零改动，译文行尾拼接。",
     )
     parser.add_argument(
         "--shell",
@@ -47,28 +47,29 @@ def build_parser() -> argparse.ArgumentParser:
     return parser
 
 
+def build_translator(args) -> LogTranslator:
+    """组装兜底翻译器：mock 优先，其次云端，都没有则为 None（纯本地、零阻塞）。"""
+    config = load_cloud_config(args.no_cloud)
+    mock_mode = args.mock_llm or os.environ.get("TERMLOGCN_MOCK_LLM", "") in {
+        "1", "true", "yes", "on",
+    }
+    fallback: Translator | None = None
+    if mock_mode:
+        from .mock import MockTranslator, mock_delay_from_env
+
+        fallback = MockTranslator(mock_delay_from_env())
+    elif config.enabled:
+        fallback = ArkTranslator(config)
+    return LogTranslator(fallback)
+
+
 def main(argv: list[str] | None = None) -> int:
     args = build_parser().parse_args(argv)
     out = OutputManager(
         sys.stdout.buffer,
         overlay_enabled=os.isatty(sys.stdout.fileno()),
     )
-    config = load_cloud_config(args.no_cloud)
-    mock_mode = args.mock_llm or os.environ.get("TERMLOGCN_MOCK_LLM", "") in {
-        "1", "true", "yes", "on",
-    }
-    if mock_mode:
-        from .mock import MockTranslator, mock_delay_from_env
-
-        cloud = AsyncTranslator(MockTranslator(mock_delay_from_env()), out)
-    else:
-        cloud = AsyncTranslator.from_config(config, out) if config.enabled else None
-    translator = LogTranslator(cloud, out)
-
-    try:
-        if args.stdin:
-            return run_stdin_mode(translator, out)
-        return run_wrapped_shell(args.shell, translator, out)
-    finally:
-        if cloud:
-            cloud.shutdown()
+    translator = build_translator(args)
+    if args.stdin:
+        return run_stdin_mode(translator, out)
+    return run_wrapped_shell(args.shell, translator, out)

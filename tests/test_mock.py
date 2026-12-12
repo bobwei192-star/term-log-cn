@@ -1,4 +1,4 @@
-"""Mock LLM 及其异步兜底管线测试。"""
+"""Mock LLM 及其兜底管线测试。"""
 
 from __future__ import annotations
 
@@ -10,10 +10,9 @@ import unittest
 
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "src"))
 
-from term_log_cn.cloud import AsyncTranslator  # noqa: E402
 from term_log_cn.mock import MockTranslator, mock_translate  # noqa: E402
-from term_log_cn.output import OVERLAY_SGR, DECRC, DECSC, OutputManager  # noqa: E402
-from term_log_cn.width import OverlayPosition  # noqa: E402
+from term_log_cn.output import OVERLAY_SGR, OutputManager  # noqa: E402
+from term_log_cn.translator import LogTranslator  # noqa: E402
 
 
 class TestMockTranslator(unittest.TestCase):
@@ -42,40 +41,32 @@ class TestMockTranslator(unittest.TestCase):
         m.translate_line("failed")
         self.assertGreaterEqual(time.monotonic() - start, 0.025)
 
-    def test_async_pipeline_writes_overlay(self):
-        """Mock 必须走 AsyncTranslator 的叠加路径，而不是被当成本地规则。"""
+    def test_mock_fallback_pipeline(self):
+        """Mock 走 LogTranslator 兜底，译文经 write_line 行内拼接。"""
         buf = io.BytesIO()
         out = OutputManager(buf, overlay_enabled=True)
         mock = MockTranslator()
-        async_t = AsyncTranslator(mock, out)
-        info = OverlayPosition(row=0, rows=1, start_col=5, available=80)
-        async_t.submit("network connection timeout", info)
-        # 等异步任务完成（cache/线程池）
-        deadline = time.monotonic() + 2
-        while buf.tell() == 0 and time.monotonic() < deadline:
-            time.sleep(0.01)
-        async_t.shutdown()
+        tr = LogTranslator(mock)
+        raw = b"network connection timeout\n"
+        plain = "network connection timeout"
+        translation = tr.translate(plain)
+        out.write_line(raw, translation)
         data = buf.getvalue()
         self.assertEqual(mock.calls, 1)
-        self.assertIn(DECSC, data)
+        self.assertIn(b"network connection timeout", data)  # 原文完好
         self.assertIn(OVERLAY_SGR, data)
-        self.assertIn(DECRC, data)
         self.assertIn("【mock】".encode("utf-8"), data)
+        # 全程无光标回跳
+        for bad in (b"\x1b7", b"\x1b8", b"\x1b[1A"):
+            self.assertNotIn(bad, data)
 
-    def test_cache_avoids_second_call(self):
-        buf = io.BytesIO()
-        out = OutputManager(buf, overlay_enabled=True)
+    def test_local_rule_bypasses_mock(self):
+        """本地规则命中的行不应调用 mock 兜底。"""
         mock = MockTranslator()
-        async_t = AsyncTranslator(mock, out)
-        info = OverlayPosition(row=0, rows=1, start_col=1, available=80)
-        async_t.submit("kernel driver failed", info)
-        deadline = time.monotonic() + 2
-        while not async_t.cache and time.monotonic() < deadline:
-            time.sleep(0.01)
-        async_t.submit("kernel driver failed", info)
-        time.sleep(0.05)
-        async_t.shutdown()
-        self.assertEqual(mock.calls, 1)
+        tr = LogTranslator(mock)
+        out = tr.translate("hub 2-1: 4 ports detected")
+        self.assertIn("端口", out)
+        self.assertEqual(mock.calls, 0)
 
 
 if __name__ == "__main__":
