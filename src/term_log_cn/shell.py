@@ -12,6 +12,7 @@ import tempfile
 import termios
 import tty
 
+from .debug import log as dlog
 from .output import OutputManager
 from .parser import PROMPT_MARKER, CONT_MARKER, OutputParser
 from .translator import LogTranslator
@@ -66,6 +67,15 @@ def run_wrapped_shell(shell: str, translator: LogTranslator, out: OutputManager)
     env["TERMLOGCN"] = "1"
     # TERMLOGCN=1 让用户 .bashrc 里的注入块跳过 exec，避免递归包装。
     # 同时保留用户原本 PS1 供 --rcfile 里 source .bashrc 前使用。
+
+    dlog(
+        "WRAPPED_SHELL_START",
+        shell=shell,
+        stdout_isatty=os.isatty(sys.stdout.fileno()),
+        stdin_isatty=os.isatty(sys.stdin.fileno()),
+        overlay_enabled=out.overlay_enabled,
+        fallback=(type(translator.translator).__name__ if translator.translator else "None"),
+    )
 
     rcfile = make_rcfile()
     argv = [shell]
@@ -153,6 +163,15 @@ def run_wrapped_shell(shell: str, translator: LogTranslator, out: OutputManager)
             pass
         status = 130
     finally:
+        dlog(
+            "WRAPPED_SHELL_END",
+            bytes=parser.stats["bytes"],
+            lines=parser.stats["lines"],
+            glossed=parser.stats["gloss"],
+            prompts=parser.stats["prompts"],
+            alt_on=parser.stats["alt_on"],
+            status=status,
+        )
         signal.signal(signal.SIGWINCH, previous_winch)
         if old_attrs is not None:
             try:

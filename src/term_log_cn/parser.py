@@ -2,18 +2,39 @@
 
 通过注入 PS1/PS2 里的 OSC 标记识别提示符；遇到 alt-screen 序列时
 认为进入 vim/top/htop 等全屏程序，输出直接透传不做翻译。
+
+真实终端的两个坑（本版修复）：
+  1) readline 在显示 PS1 时会吞掉 \\x01/\\x02，所以 PTY 里实际流出的标记
+     可能不带首尾这两个字节。匹配时同时接受“带”和“不带”两种形式。
+  2) less/vim 退出时若 ALT_OFF 没被捕获，会让 in_alt_screen 永久为 True，
+     之后所有输出都直通、零译文。因此在遇到提示符标记时强制重置该状态。
 """
 
 from __future__ import annotations
 
 from typing import Callable
 
+from .debug import log as dlog
 from .output import OutputManager
 
+# 完整标记（readline 可能吞掉首尾 \x01/\x02）
 PROMPT_MARKER = b"\x01\x1b]1337;TERMLOGCN-PROMPT\x07\x02"
 CONT_MARKER = b"\x01\x1b]1337;TERMLOGCN-CONT\x07\x02"
+# 裸标记：PTY 里 readline 处理后的实际形态（无首尾控制字节）
+PROMPT_MARKER_BARE = b"\x1b]1337;TERMLOGCN-PROMPT\x07"
+CONT_MARKER_BARE = b"\x1b]1337;TERMLOGCN-CONT\x07"
 ALT_ON = b"\x1b[?1049h"
 ALT_OFF = b"\x1b[?1049l"
+
+# (标记, 类型, 匹配长度) —— 裸标记优先匹配（更短、在完整标记内部也能命中）
+_MARKERS: list[tuple[bytes, str]] = [
+    (PROMPT_MARKER_BARE, "prompt"),
+    (CONT_MARKER_BARE, "prompt"),
+    (PROMPT_MARKER, "prompt"),
+    (CONT_MARKER, "prompt"),
+    (ALT_ON, "alt_on"),
+    (ALT_OFF, "alt_off"),
+]
 
 
 class OutputParser:
@@ -28,24 +49,22 @@ class OutputParser:
         self.line_buf = bytearray()
         self.mode = "output"  # output | prompt
         self.in_alt_screen = False
+        self.stats = {"bytes": 0, "lines": 0, "gloss": 0, "prompts": 0, "alt_on": 0}
 
     def _next_marker(self):
         candidates = []
-        for marker, kind in (
-            (PROMPT_MARKER, "prompt"),
-            (CONT_MARKER, "prompt"),
-            (ALT_ON, "alt_on"),
-            (ALT_OFF, "alt_off"),
-        ):
+        for marker, kind in _MARKERS:
             idx = self.buf.find(marker)
             if idx >= 0:
                 candidates.append((idx, kind, len(marker), marker))
         if not candidates:
             return None
-        return min(candidates, key=lambda item: item[0])
+        # 同一位置优先取更长的完整标记，避免把完整标记切成裸标记+残留。
+        return min(candidates, key=lambda item: (item[0], -item[2]))
 
     def feed(self, data: bytes) -> None:
         self.buf.extend(data)
+        self.stats["bytes"] += len(data)
         while True:
             found = self._next_marker()
             if not found:
@@ -56,9 +75,15 @@ class OutputParser:
             del self.buf[:idx + marker_len]
             self._consume_chunk(chunk)
             if kind == "prompt":
+                self.stats["prompts"] += 1
                 self._flush_partial()
                 self.mode = "prompt"
+                # 关键修复：看到新提示符说明已退出全屏程序，清除可能卡死的直通态。
+                if self.in_alt_screen:
+                    self.in_alt_screen = False
+                    dlog("alt_screen_reset_by_prompt")
             elif kind == "alt_on":
+                self.stats["alt_on"] += 1
                 self.in_alt_screen = True
                 self.out.write_raw(marker)
             elif kind == "alt_off":
@@ -115,6 +140,9 @@ class OutputParser:
                 translation = self.translate(plain)
             except Exception:
                 translation = ""
+        self.stats["lines"] += 1
+        if translation:
+            self.stats["gloss"] += 1
         self.out.write_line(raw, translation)
 
 

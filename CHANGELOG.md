@@ -2,6 +2,23 @@
 
 All notable changes to this project are documented here.
 
+## [2.3.1] - 2026-12-12
+
+### Fixed
+- **Prompt marker matched in both forms.** Real bash/readline strips the
+  `\\x01`/`\\x02` wrappers from PS1 before writing to the PTY, so the parser
+  now accepts both the wrapped and bare OSC marker. Previously command echoes
+  could be treated as log lines.
+- **Alt-screen state can no longer get stuck.** If a pager/editor emitted
+  alt-screen-on but its off sequence was missed, every later line stayed in
+  raw passthrough mode (zero translations). Seeing a new prompt now resets it.
+- **Overlay enabled for interactive shells even if stdout TTY detection fails.**
+  The injected block already guards with `[ -t 0 ]`, so a real TTY on stdin is
+  enough; only `--stdin` pipe mode requires `isatty(stdout)`.
+- Added a stderr startup banner (`[term-log-cn ...] active | overlay=on/off`)
+  and an optional diagnostic log at `~/.termlogcn_debug.log` to pinpoint where
+  output is dropped on real terminals.
+
 ## [2.3.0] - 2026-12-12
 
 ### Fixed (critical)

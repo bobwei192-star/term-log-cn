@@ -7,11 +7,12 @@ import os
 import sys
 
 from .cloud import ArkTranslator, Translator, load_cloud_config
+from .debug import log as dlog
 from .output import OutputManager
 from .shell import run_stdin_mode, run_wrapped_shell
 from .translator import LogTranslator
 
-__version__ = "2.3.0"
+__version__ = "2.3.1"
 
 
 def build_parser() -> argparse.ArgumentParser:
@@ -65,11 +66,29 @@ def build_translator(args) -> LogTranslator:
 
 def main(argv: list[str] | None = None) -> int:
     args = build_parser().parse_args(argv)
-    out = OutputManager(
-        sys.stdout.buffer,
-        overlay_enabled=os.isatty(sys.stdout.fileno()),
-    )
+    if args.stdin:
+        # 管道模式：只在 stdout 是真 TTY 时才叠加，保证重定向/管道零污染。
+        overlay = os.isatty(sys.stdout.fileno())
+    else:
+        # 交互包装模式：注入块已有 [ -t 0 ] 守卫，stdin 是真 TTY 即可判定
+        # 处于交互终端，强制开启译文，避免个别终端 stdout 检测失真导致零译文。
+        overlay = os.isatty(sys.stdin.fileno()) or os.isatty(sys.stdout.fileno())
+    out = OutputManager(sys.stdout.buffer, overlay_enabled=overlay)
     translator = build_translator(args)
     if args.stdin:
         return run_stdin_mode(translator, out)
+
+    # 启动横幅：写到 stderr，让用户一眼确认包装器已介入。
+    # 只在交互 TTY 且未显式关闭时显示；stderr 不进入日志输出流。
+    if os.environ.get("TERMLOGCN_BANNER", "1").lower() not in {"0", "false", "no", "off"}:
+        if os.isatty(sys.stderr.fileno()):
+            fallback = type(translator.translator).__name__ if translator.translator else "local-only"
+            try:
+                sys.stderr.write(
+                    f"[term-log-cn {__version__}] active | overlay="
+                    f"{'on' if out.overlay_enabled else 'OFF'} | fallback={fallback}\n"
+                )
+                sys.stderr.flush()
+            except Exception:
+                pass
     return run_wrapped_shell(args.shell, translator, out)
