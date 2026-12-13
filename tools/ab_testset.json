@@ -1,0 +1,122 @@
+[
+ {
+  "src": "[    5.605273] Bluetooth: Core ver 2.22",
+  "qwen4": "蓝牙：核心版本 2.22"
+ },
+ {
+  "src": "[    5.605293] NET: Registered PF_BLUETOOTH protocol family",
+  "qwen4": "NET: 已注册 PF_BLUETOOTH 协议族"
+ },
+ {
+  "src": "[    0.000000] Linux version 7.0.0-44-generic (buildd@lcy02-",
+  "qwen4": "Linux 版本 7.0.0-44-generic (buildd@lcy02-"
+ },
+ {
+  "src": "[    0.000000] BIOS-provided physical RAM map:",
+  "qwen4": "BIOS 提供的物理内存映射："
+ },
+ {
+  "src": "[    0.000000] NX (Execute Disable) protection: active",
+  "qwen4": "NX（执行禁用）保护：已启用"
+ },
+ {
+  "src": "[    0.000000] APIC: Static calls initialized",
+  "qwen4": "APIC：静态调用已初始化"
+ },
+ {
+  "src": "[    0.000000] random: crng init done",
+  "qwen4": "random: crng 初始化完成"
+ },
+ {
+  "src": "[    0.000000] DMI: Memory slots populated: 8/8",
+  "qwen4": "翻译：DMI：内存插槽已填充：8/8"
+ },
+ {
+  "src": "[    0.000000] secureboot: Secure boot disabled",
+  "qwen4": "安全启动：安全启动已禁用"
+ },
+ {
+  "src": "[    0.003467] secureboot: Secure boot disabled",
+  "qwen4": "安全启动：安全启动已禁用"
+ },
+ {
+  "src": "[    0.003472] ACPI: Early table checksum verification disab",
+  "qwen4": "ACPI：早期表校验和验证已禁用"
+ },
+ {
+  "src": "[    0.003477] ACPI: RSDP 0x000000007037E014 000024 (v02 ALA",
+  "qwen4": "ACPI: RSDP 0x000000007037E014 000024（版本 "
+ },
+ {
+  "src": "[    0.003480] ACPI: XSDT 0x000000007037D728 000164 (v01 ALA",
+  "qwen4": "ACPI：XSDT 0x000000007037D728 000164（版本 0"
+ },
+ {
+  "src": "[    0.003492] ACPI: FACS 0x0000000070B12000 000040",
+  "qwen4": "翻译结果：ACPI: FACS 0x0000000070B12000 00004"
+ },
+ {
+  "src": "[    0.003490] ACPI: DSDT 0x0000000070367000 0094E4 (v02 ALA",
+  "qwen4": "ACPI: DSDT 0x0000000070367000 0094E4（版本 "
+ },
+ {
+  "src": "[    0.003493] ACPI: MSDM 0x000000007037C000 000055 (v03 ALA",
+  "qwen4": "ACPI：MSDM 0x000000007037C000 000055（版本 0"
+ },
+ {
+  "src": "[    0.003499] ACPI: MCFG 0x0000000070365000 00003C (v01 ALA",
+  "qwen4": "ACPI：MCFG 0x0000000070365000 00003C（版本 0"
+ },
+ {
+  "src": "[    0.003502] ACPI: FPDT 0x0000000070363000 000044 (v01 ALA",
+  "qwen4": "ACPI：FPDT 0x0000000070363000 000044（版本 0"
+ },
+ {
+  "src": "[    0.003503] ACPI: VFCT 0x000000007035E000 004484 (v01 ALA",
+  "qwen4": "ACPI：VFCT 0x000000007035E000 004484（版本 0"
+ },
+ {
+  "src": "[    0.003520] ACPI: SSDT 0x000000007033B000 000F5C (v02 AMD",
+  "qwen4": "ACPI: SSDT 0x000000007033B000 000F5C（版本 "
+ },
+ {
+  "src": "[    0.003536] ACPI: SSDT 0x0000000070320000 000CE4 (v02 AMD",
+  "qwen4": "思考过程："
+ },
+ {
+  "src": "[    0.003540] ACPI: Reserving FACP table memory at [mem 0x7",
+  "qwen4": "翻译: ACPI: 保留 FACP 表内存，位于 [mem 0x70371000"
+ },
+ {
+  "src": "[    0.003542] ACPI: Reserving MSDM table memory at [mem 0x7",
+  "qwen4": "ACPI：正在保留 MSDM 表内存，地址为 [mem 0x7037c000-0"
+ },
+ {
+  "src": "[    0.003541] ACPI: Reserving FACS table memory at [mem 0x7",
+  "qwen4": "ACPI：保留 FACS 表内存，位于 [mem 0x70b12000-0x70"
+ },
+ {
+  "src": "[    0.003542] ACPI: Reserving SSDT table memory at [mem 0x7",
+  "qwen4": "翻译：ACPI：保留 SSDT 表内存，位于 [mem 0x70373000-0"
+ },
+ {
+  "src": "[    0.003543] ACPI: Reserving FIDT table memory at [mem 0x7",
+  "qwen4": ": ACPI: 保留 FIDT 表内存，位于 [mem 0x70366000-0"
+ },
+ {
+  "src": "[    0.003543] ACPI: Reserving MCFG table memory at [mem 0x7",
+  "qwen4": "翻译：ACPI: 正在保留 MCFG 表内存，位于 [mem 0x7036500"
+ },
+ {
+  "src": "[    0.003543] ACPI: Reserving HPET table memory at [mem 0x7",
+  "qwen4": "ACPI：正在保留 HPET 表内存，地址为 [mem 0x70364000-0"
+ },
+ {
+  "src": "[    0.003543] ACPI: Reserving UEFI table memory at [mem 0x7",
+  "qwen4": "翻译: ACPI: 正在保留位于 [mem 0x70b10000-0x70b10"
+ },
+ {
+  "src": "[    0.003544] ACPI: Reserving FPDT table memory at [mem 0x7",
+  "qwen4": "翻译: ACPI: 正在保留 FPDT 表内存，位置 [mem 0x703630"
+ }
+]
